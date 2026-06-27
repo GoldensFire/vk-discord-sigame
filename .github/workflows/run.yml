@@ -1,46 +1,41 @@
-name: VK → Discord Forwarder
+name: VK → Discord
 
 on:
   schedule:
-    - cron: "0 */6 * * *"  # каждые 6 часов: 00:00, 06:00, 12:00, 18:00 UTC
-  workflow_dispatch:         # ручной запуск через кнопку "Run workflow" в GitHub
-
-concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false  # не отменять уже идущий запуск, а ставить в очередь
-
-permissions:
-  contents: write            # нужно для коммита и пуша last_post_id.txt
+    - cron: '0 * * * *'   # каждый час (было: '0 */6 * * *')
+  workflow_dispatch:        # ручной запуск из вкладки Actions
 
 jobs:
   forward:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: '3.11'
 
       - name: Install dependencies
         run: pip install requests
 
-      - name: Run VK → Discord script
+      # Восстанавливаем last_post_id.txt из кеша прошлого запуска
+      - name: Restore last post ID
+        uses: actions/cache@v4
+        with:
+          path: last_post_id.txt
+          key: last-post-id-${{ github.run_id }}
+          restore-keys: last-post-id-
+
+      - name: Run script
         env:
           VK_TOKEN: ${{ secrets.VK_TOKEN }}
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-        run: python script.py
+        run: python vk_to_discord.py
 
-      - name: Commit and push last_post_id.txt
-        run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add last_post_id.txt
-          # Делаем коммит только если файл реально изменился
-          git diff --staged --quiet || (git commit -m "chore: update last_post_id [skip ci]" && git push)
+      # Сохраняем обновлённый last_post_id.txt для следующего запуска
+      - name: Save last post ID
+        uses: actions/cache@v4
+        with:
+          path: last_post_id.txt
+          key: last-post-id-${{ github.run_id }}
