@@ -31,7 +31,7 @@ jobs:
         env:
           VK_TOKEN: ${{ secrets.VK_TOKEN }}
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-        run: python vk_to_discord.py
+        run: python script.py
 
       # Сохраняем обновлённый last_post_id.txt для следующего запуска
       - name: Save last post ID
