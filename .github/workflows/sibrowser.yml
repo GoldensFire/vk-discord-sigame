@@ -1,41 +1,32 @@
 name: SIBrowser → Discord
-
 on:
   schedule:
-    - cron: "0 2 * * *"  # 05:00 МСК (UTC+3) = 02:00 UTC каждый день
+    - cron: "0 1 * * *"  # 04:00 МСК (UTC+3) = 01:00 UTC каждый день
   workflow_dispatch:
-
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
-
 permissions:
   contents: write
-
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Set up Python 3.12
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-
       - name: Install dependencies
         run: pip install requests beautifulsoup4
-
       - name: Run SIBrowser → Discord
         env:
           DISCORD_WEBHOOK_SIB: ${{ secrets.DISCORD_WEBHOOK_SIB }}
         run: python sibrowser.py
-
       - name: Commit and push last_package_id.txt
         run: |
           git config user.name  "github-actions[bot]"
