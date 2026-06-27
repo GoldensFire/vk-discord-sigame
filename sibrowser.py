@@ -30,21 +30,28 @@ def get_ids_from_main_page() -> list[int]:
     ))
 
 
+def _is_rounds_heading(text: str) -> bool:
+    return bool(re.search(r"тем[аы]?\s+в\s+раунд", text.lower()))
+
+
 def parse_package(pkg_id: int) -> dict:
     """Парсит страницу конкретного пакета."""
     url = f"{BASE_URL}/packages/{pkg_id}"
     soup = BeautifulSoup(fetch(url), "html.parser")
+    page_text = soup.get_text(" ", strip=True)
 
     # Название
     h1 = soup.find("h1")
     name = h1.get_text(strip=True) if h1 else f"Пакет #{pkg_id}"
 
-    # Автор + дата
-    author, date_str = "", ""
+    # Автор + дата + URL автора (для кликабельного имени в Discord)
+    author, date_str, author_url = "", "", ""
     for h2 in soup.find_all("h2"):
         author_a = h2.find("a", href=re.compile(r"/authors/"))
         if author_a:
             author = author_a.get_text(strip=True)
+            href = author_a.get("href", "")
+            author_url = (BASE_URL + href) if href.startswith("/") else href
             date_str = h2.get_text(" ", strip=True).replace(author, "").strip()
             break
 
@@ -54,44 +61,96 @@ def parse_package(pkg_id: int) -> dict:
         for a in soup.find_all("a", href=re.compile(r"/tags/"))
     ]
 
-    # Описание: текст между списком тегов и секцией «Темы в раундах»
+    # Количество вопросов (из боковой панели — «635 вопросов»)
+    question_count = ""
+    q_match = re.search(r"(\d[\d\xa0\u202f\s]*)\s*вопросов", page_text)
+    if q_match:
+        question_count = re.sub(r"[\s\xa0\u202f]+", "", q_match.group(1))
+
+    # Размер файла из строки вида «Название.siq (307,9 МБ)»
+    file_size = ""
+    size_match = re.search(r"\.siq\s*\(([^)]+)\)", page_text)
+    if size_match:
+        file_size = size_match.group(1).strip()
+
+    # Описание и Темы в раундах
     description = ""
+    rounds: list[tuple[str, str]] = []
+
     tags_ul = soup.find("ul")
     if tags_ul:
-        parts: list[str] = []
-        for el in tags_ul.next_siblings:
-            if hasattr(el, "name"):
-                el_text_lower = el.get_text(strip=True).lower()
-                if el.name in ("h2", "h3") and any(
-                    kw in el_text_lower for kw in ("тем", "раунд", "финал")
-                ):
-                    break
-                if el.name == "table":
-                    break
-                if el.name == "p":
-                    text = el.get_text(strip=True)
-                    if text:
-                        parts.append(text)
-            else:
-                text = str(el).strip()
-                if text:
-                    parts.append(text)
-        description = " ".join(parts).strip()
+        desc_parts: list[str] = []
+        in_rounds = False
 
-    if len(description) > 500:
-        description = description[:500] + "…"
+        for el in tags_ul.next_siblings:
+            # Текстовые узлы между тегами
+            if not hasattr(el, "name"):
+                raw = str(el).strip()
+                if raw and not in_rounds:
+                    desc_parts.append(raw)
+                continue
+
+            el_text = el.get_text(" ", strip=True)
+
+            if el.name in ("h2", "h3"):
+                if _is_rounds_heading(el_text):
+                    in_rounds = True
+                else:
+                    break  # другой заголовок — выходим
+                continue
+
+            if in_rounds:
+                # Раунды могут быть в таблице
+                if el.name == "table":
+                    for row in el.find_all("tr"):
+                        cells = row.find_all(["td", "th"])
+                        if cells:
+                            r_name = cells[0].get_text(strip=True).rstrip(":")
+                            r_topics = (
+                                cells[1].get_text(", ", strip=True)
+                                if len(cells) > 1
+                                else ""
+                            )
+                            if r_name:
+                                rounds.append((r_name, r_topics))
+                    break
+                # Раунды в параграфах вида «<b>Раунд:</b> тема1, тема2…»
+                if el.name == "p" and el_text:
+                    bold_el = el.find(["b", "strong"])
+                    if bold_el:
+                        r_name = bold_el.get_text(strip=True).rstrip(":")
+                        r_topics = el_text[len(r_name):].lstrip(": ").strip()
+                        rounds.append((r_name, r_topics))
+                    else:
+                        rounds.append(("", el_text))
+            else:
+                if el.name == "p" and el_text:
+                    desc_parts.append(el_text)
+
+        description = " ".join(desc_parts).strip()
+
+    if len(description) > 350:
+        description = description[:350] + "…"
 
     return {
         "id": pkg_id,
         "name": name,
         "author": author,
+        "author_url": author_url,
         "date": date_str,
         "tags": tags[:8],
         "description": description,
+        "rounds": rounds,
+        "question_count": question_count,
+        "file_size": file_size,
         "url": url,
         "dl_url": f"{BASE_URL}/packages/{pkg_id}/direct_download",
         "logo_url": f"{BASE_URL}/packages/{pkg_id}/logo.webp",
     }
+
+
+def _truncate(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def send_embed(pkg: dict) -> None:
@@ -102,29 +161,61 @@ def send_embed(pkg: dict) -> None:
     if pkg["tags"]:
         desc_parts.append("\n🏷️ " + "  •  ".join(pkg["tags"]))
 
+    author_name = (
+        f"{pkg['author']}  —  {pkg['date']}".strip(" —")
+        if pkg["author"]
+        else "SIBrowser"
+    )
+
     embed: dict = {
         "title": pkg["name"],
         "url": pkg["url"],
         "color": DISCORD_COLOR,
-        "author": {
-            "name": (
-                f"{pkg['author']}  —  {pkg['date']}".strip(" —")
-                if pkg["author"] else "SIBrowser"
-            )
-        },
+        "author": {"name": author_name},
         "image": {"url": pkg["logo_url"]},
-        "fields": [
-            {
-                "name": "📥 Прямое скачивание",
-                "value": f"[Скачать пакет]({pkg['dl_url']})",
-                "inline": False,
-            }
-        ],
+        "fields": [],
         "footer": {"text": "SIBrowser — пакеты для Своей Игры"},
     }
 
+    # Кликабельное имя автора → его страница на SIBrowser
+    if pkg.get("author_url"):
+        embed["author"]["url"] = pkg["author_url"]
+
     if desc_parts:
         embed["description"] = "\n".join(desc_parts)
+
+    # Количество вопросов + размер (inline, в одну строку)
+    if pkg.get("question_count"):
+        embed["fields"].append({
+            "name": "❓ Вопросов",
+            "value": pkg["question_count"],
+            "inline": True,
+        })
+    if pkg.get("file_size"):
+        embed["fields"].append({
+            "name": "💾 Размер",
+            "value": pkg["file_size"],
+            "inline": True,
+        })
+
+    # Темы в раундах
+    if pkg.get("rounds"):
+        lines: list[str] = [
+            f"**{r_name}:** {r_topics}" if r_name else r_topics
+            for r_name, r_topics in pkg["rounds"]
+        ]
+        embed["fields"].append({
+            "name": "📋 Темы в раундах",
+            "value": _truncate("\n".join(lines), 1024),
+            "inline": False,
+        })
+
+    # Прямое скачивание
+    embed["fields"].append({
+        "name": "📥 Прямое скачивание",
+        "value": f"[Скачать пакет]({pkg['dl_url']})",
+        "inline": False,
+    })
 
     resp = requests.post(DISCORD_WEBHOOK, json={"embeds": [embed]}, timeout=15)
     resp.raise_for_status()
@@ -177,7 +268,8 @@ def main() -> None:
             pkg = parse_package(pkg_id)
             send_embed(pkg)
             sent_max = max(sent_max, pkg_id)
-            print(f"     ✅ «{pkg['name']}» отправлен в Discord")
+            q = pkg.get("question_count", "?")
+            print(f"     ✅ «{pkg['name']}» ({q} вопр.) отправлен в Discord")
             time.sleep(1)
         except Exception as e:
             print(f"     ❌ Ошибка для ID={pkg_id}: {e}", file=sys.stderr)
