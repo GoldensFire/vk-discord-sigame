@@ -65,16 +65,67 @@ def write_last_id(post_id: int) -> None:
         f.write(str(post_id))
 
 
-def send_to_discord(text: str, post_url: str) -> None:
+def get_photo_urls(post: dict) -> list[str]:
+    """
+    Извлечь URL всех фотографий из вложений поста.
+    Выбирает наибольший доступный размер каждой фотографии.
+    """
+    urls = []
+    for attachment in post.get("attachments", []):
+        if attachment.get("type") != "photo":
+            continue
+        sizes = attachment["photo"].get("sizes", [])
+        if not sizes:
+            continue
+        # Берём размер с максимальной площадью (ширина × высота)
+        best = max(sizes, key=lambda s: s.get("width", 0) * s.get("height", 0))
+        urls.append(best["url"])
+    return urls
+
+
+def send_to_discord(text: str, post_url: str, photo_urls: list[str]) -> None:
     """Отправляет пост в Discord через Webhook."""
     # Лимит Discord — 2000 символов
     if len(text) > 1900:
         text = text[:1900] + "…"
-    # Текст + ссылка → Discord сам сгенерирует превью
-    content = f"{text}\n\n{post_url}" if text else post_url
+
+    if not photo_urls:
+        # Без картинок — старое поведение: текст + ссылка
+        content = f"{text}\n\n{post_url}" if text else post_url
+        resp = requests.post(
+            DISCORD_WEBHOOK,
+            json={"content": content},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        return
+
+    # С картинками — используем embeds.
+    # Трюк Discord: несколько embeds с одинаковым полем `url`
+    # автоматически группируются в галерею.
+    embeds = []
+
+    # Первый embed: текст поста + первая картинка
+    embeds.append({
+        "description": text or None,
+        "url": post_url,
+        "color": 0x4C75A3,  # фирменный синий VK
+        "image": {"url": photo_urls[0]},
+    })
+
+    # Остальные картинки — отдельные embeds с тем же url (галерея, до 10 итого)
+    for photo_url in photo_urls[1:9]:
+        embeds.append({
+            "url": post_url,
+            "image": {"url": photo_url},
+        })
+
     resp = requests.post(
         DISCORD_WEBHOOK,
-        json={"content": content},
+        json={
+            "content": post_url,
+            "embeds": embeds,
+        },
         timeout=15,
     )
     resp.raise_for_status()
@@ -97,6 +148,7 @@ def main() -> None:
     post_id: int = post["id"]
     post_text: str = post.get("text", "")
     post_url = f"https://vk.com/wall{GROUP_ID}_{post_id}"
+    photo_urls = get_photo_urls(post)
 
     last_id = read_last_id()
 
@@ -108,9 +160,9 @@ def main() -> None:
 
     if post_id > last_id:
         print(f"🆕 Новый пост ID={post_id} (предыдущий={last_id}). Отправляю в Discord…")
-        send_to_discord(post_text, post_url)
+        send_to_discord(post_text, post_url, photo_urls)
         write_last_id(post_id)
-        print("✅ Успешно отправлено!")
+        print(f"✅ Успешно отправлено! Картинок в посте: {len(photo_urls)}")
     else:
         print(f"⏸  Новых постов нет. Текущий ID={post_id}, сохранённый={last_id}.")
 
