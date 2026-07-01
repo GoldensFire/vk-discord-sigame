@@ -48,7 +48,7 @@ def _is_rounds_heading(text: str) -> bool:
     return bool(re.search(r"тем[аы]?\s+в\s+раунд", text.lower()))
 
 
-def _parse_rounds(soup: BeautifulSoup) -> list[tuple[str, str]]:
+def _parse_rounds(soup: BeautifulSoup, title_el=None) -> list[tuple[str, str]]:
     """Парсит блок 'Темы в раундах'.
     Реальная разметка:
         <h2>Темы в раундах</h2>
@@ -58,14 +58,30 @@ def _parse_rounds(soup: BeautifulSoup) -> list[tuple[str, str]]:
         Следующий раунд:
         <span class="text-neutral-500">...</span>
         <br>
+
+    ВАЖНО: на странице конкретного пакета внизу почти наверняка есть блок
+    "Похожие пакеты" / список других карточек, у каждой из которых тоже
+    может быть свой заголовок "Темы в раундах". Если искать глобально по
+    всему документу, можно случайно взять раунды ЧУЖОГО пакета из этого
+    списка. Поэтому ищем ближайший подходящий h2 после заголовка (h1) самого
+    пакета, но останавливаемся, если по пути встретили ЕЩЁ ОДИН h1 — значит,
+    мы уже вышли за пределы карточки текущего пакета.
     """
     rounds: list[tuple[str, str]] = []
 
     heading = None
-    for h in soup.find_all("h2"):
-        if _is_rounds_heading(h.get_text(" ", strip=True)):
-            heading = h
-            break
+    if title_el is not None:
+        for h in title_el.find_all_next(["h1", "h2"]):
+            if h.name == "h1":
+                break  # начался блок другого пакета — не заходим туда
+            if _is_rounds_heading(h.get_text(" ", strip=True)):
+                heading = h
+                break
+    else:
+        for h in soup.find_all("h2"):
+            if _is_rounds_heading(h.get_text(" ", strip=True)):
+                heading = h
+                break
     if not heading:
         return rounds
 
@@ -171,7 +187,7 @@ def parse_package(pkg_id: int) -> dict:
         description = description[:350] + "…"
 
     # Темы в раундах
-    rounds = _parse_rounds(soup)
+    rounds = _parse_rounds(soup, title_el=title_el)
 
     # Проценты по категориям (для выбора цвета эмбеда)
     category_percentages = _parse_category_percentages(soup)
@@ -245,10 +261,13 @@ def send_embed(pkg: dict) -> None:
             "inline": False,
         })
 
-    # Кнопка/ссылка на скачивание — возвращена по запросу
+    # Ссылка на скачивание — без заголовка "Прямое скачивание", одна строка.
+    # \u200b (zero-width space) в name прячет заголовок поля.
+    # Жирный текст — максимум того, что Discord позволяет сделать "крупнее"
+    # внутри embed-поля (реального изменения размера шрифта тут нет).
     embed["fields"].append({
-        "name": "📥 Прямое скачивание",
-        "value": f"[Скачать пакет]({pkg['dl_url']})",
+        "name": "\u200b",
+        "value": f"📥 **[Скачать пакет]({pkg['dl_url']})**",
         "inline": False,
     })
 
