@@ -48,45 +48,52 @@ def _is_rounds_heading(text: str) -> bool:
     return bool(re.search(r"тем[аы]?\s+в\s+раунд", text.lower()))
 
 
-def _parse_rounds(soup: BeautifulSoup, title_el=None) -> list[tuple[str, str]]:
-    """Парсит блок 'Темы в раундах'.
-    Реальная разметка:
-        <h2>Темы в раундах</h2>
-        Название раунда:
-        <span class="text-neutral-500">темы, через запятую</span>
-        <br>
-        Следующий раунд:
-        <span class="text-neutral-500">...</span>
-        <br>
+def _parse_rounds(soup: BeautifulSoup) -> list[tuple[str, str]]:
+    """Парсит раунды и темы на странице конкретного пакета.
 
-    ВАЖНО: на странице конкретного пакета внизу почти наверняка есть блок
-    "Похожие пакеты" / список других карточек, у каждой из которых тоже
-    может быть свой заголовок "Темы в раундах". Если искать глобально по
-    всему документу, можно случайно взять раунды ЧУЖОГО пакета из этого
-    списка. Поэтому ищем ближайший подходящий h2 после заголовка (h1) самого
-    пакета, но останавливаемся, если по пути встретили ЕЩЁ ОДИН h1 — значит,
-    мы уже вышли за пределы карточки текущего пакета.
+    Реальная разметка (проверено на живой странице /packages/{id}):
+        <label for="round-tab-0">Название раунда</label>
+        <label for="round-tab-1">Другой раунд</label>
+        ...
+        <div id="round-content-0">
+            <details><summary>Тема 1</summary>...</details>
+            <details><summary>Тема 2</summary>...</details>
+        </div>
+        <div id="round-content-1">...</div>
+
+    Названия раундов лежат в <label for="round-tab-N">, а сами темы —
+    в <summary> внутри <div id="round-content-N">.
+    (Блок "Похожие пакеты" с чужими раундами в другом формате уже вырезан
+    в parse_package до вызова этой функции.)
     """
     rounds: list[tuple[str, str]] = []
 
+    labels = soup.select('label[for^="round-tab-"]')
+    for label in labels:
+        for_attr = label.get("for", "")
+        idx = for_attr.rsplit("-", 1)[-1]
+        round_name = label.get_text(" ", strip=True)
+
+        content_div = soup.find("div", id=f"round-content-{idx}")
+        topics: list[str] = []
+        if content_div:
+            for summary in content_div.find_all("summary"):
+                t = summary.get_text(" ", strip=True)
+                if t:
+                    topics.append(t)
+
+        rounds.append((round_name, ", ".join(topics)))
+
+    if rounds:
+        return rounds
+
+    # Запасной вариант — компактный формат (на случай, если для какого-то
+    # пакета вкладок нет, а темы выводятся одной строкой, как на главной)
     heading = None
-    if title_el is not None:
-        for h in title_el.find_all_next(["h1", "h2", "h3", "h4"]):
-            if h.name == "h1":
-                break  # начался блок другого пакета — не заходим туда
-            if _is_rounds_heading(h.get_text(" ", strip=True)):
-                heading = h
-                break
-
-    if heading is None:
-        # Запасной вариант: если ограниченный поиск ничего не нашёл (возможно,
-        # заголовок оформлен другим тегом или структура страницы отличается),
-        # ищем по всему документу — лучше показать что-то, чем ничего.
-        for h in soup.find_all(["h2", "h3", "h4"]):
-            if _is_rounds_heading(h.get_text(" ", strip=True)):
-                heading = h
-                break
-
+    for h in soup.find_all(["h2", "h3", "h4"]):
+        if _is_rounds_heading(h.get_text(" ", strip=True)):
+            heading = h
+            break
     if not heading:
         return rounds
 
@@ -109,12 +116,12 @@ def _parse_rounds(soup: BeautifulSoup, title_el=None) -> list[tuple[str, str]]:
             continue
 
         if name is None:
-            # текстовый узел вида "Название раунда:"
             text = str(node).strip()
             if text:
                 current_name = text.rstrip(":").strip()
 
     return rounds
+
 
 
 def _parse_category_percentages(soup: BeautifulSoup) -> dict[str, int]:
@@ -154,6 +161,14 @@ def parse_package(pkg_id: int) -> dict:
     url = f"{BASE_URL}/packages/{pkg_id}"
     soup = BeautifulSoup(fetch(url), "html.parser")
 
+    # На детальной странице внутри ОСНОВНОЙ <article> вложен блок
+    # "Похожие пакеты" — ещё несколько <article itemprop="itemListElement">
+    # прямо внутри карточки текущего пакета. Если их не убрать, поиск по
+    # всему документу (теги, раунды и т.п.) может случайно зацепить данные
+    # ЧУЖОГО пакета из этого блока. Поэтому вырезаем их сразу.
+    for related in soup.find_all("article", attrs={"itemprop": "itemListElement"}):
+        related.decompose()
+
     # Название
     title_el = soup.find("h1", attrs={"itemprop": re.compile(r"\bname\b")})
     name = title_el.get_text(strip=True) if title_el else f"Пакет #{pkg_id}"
@@ -192,7 +207,7 @@ def parse_package(pkg_id: int) -> dict:
         description = description[:350] + "…"
 
     # Темы в раундах
-    rounds = _parse_rounds(soup, title_el=title_el)
+    rounds = _parse_rounds(soup)
 
     # Проценты по категориям (для выбора цвета эмбеда)
     category_percentages = _parse_category_percentages(soup)
