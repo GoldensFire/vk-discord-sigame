@@ -9,11 +9,20 @@ BASE_URL = "https://www.sibrowser.ru"
 LAST_ID_FILE = "last_package_id.txt"
 DISCORD_WEBHOOK = os.environ.get("DISCORD_WEBHOOK_SIB")
 
-# Цвет полоски слева в эмбеде Discord (десятичное значение HEX-цвета).
-# Поменять цвет — просто подставь свой HEX без "#" и с префиксом 0x.
-# Примеры: красный 0xE53935, зелёный 0x43A047, фиолетовый 0x8E44AD,
-# золотой 0xF1C40F, чёрный 0x000000.
-DISCORD_COLOR = 0x1A56DB
+# Цвет полоски слева в эмбеде Discord по умолчанию (если ни одна
+# категория не набрала больше 50%).
+DEFAULT_COLOR = 0x1A56DB
+
+# Цвета для категорий, если их процент > 50%.
+# Значения сняты пипеткой с иконок "Аниме-пак / Музпак / Игропак / Кинопак".
+CATEGORY_COLORS = {
+    "Аниме": 0xE91E63,       # розовый
+    "Музыка": 0xB702AE,      # фиолетовый/маджента
+    "Видеоигры": 0x02C6D4,   # бирюзовый
+    "Кино": 0x81E093,        # зелёный
+}
+# Приоритет, если сразу несколько категорий > 50% (маловероятно, но на всякий случай)
+CATEGORY_PRIORITY = ["Аниме", "Музыка", "Видеоигры", "Кино"]
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0",
@@ -39,146 +48,145 @@ def _is_rounds_heading(text: str) -> bool:
     return bool(re.search(r"тем[аы]?\s+в\s+раунд", text.lower()))
 
 
-def _extract_round_from_text(label_el, full_text: str) -> tuple[str, str]:
-    """Разбивает элемент вида '<b>Название:</b> темы...' на (название, темы)."""
-    bold_el = label_el.find(["b", "strong"]) if hasattr(label_el, "find") else None
-    if bold_el:
-        r_name = bold_el.get_text(strip=True).rstrip(":")
-        r_topics = full_text[len(r_name):].lstrip(": ").strip()
-        return r_name, r_topics
-    return "", full_text
-
-
-def _parse_rounds_section(heading) -> list[tuple[str, str]]:
-    """Идёт по соседним элементам после заголовка 'Темы в раундах'
-    и вытаскивает пары (название раунда, темы) из p / table / ul / div."""
+def _parse_rounds(soup: BeautifulSoup) -> list[tuple[str, str]]:
+    """Парсит блок 'Темы в раундах'.
+    Реальная разметка:
+        <h2>Темы в раундах</h2>
+        Название раунда:
+        <span class="text-neutral-500">темы, через запятую</span>
+        <br>
+        Следующий раунд:
+        <span class="text-neutral-500">...</span>
+        <br>
+    """
     rounds: list[tuple[str, str]] = []
 
-    for el in heading.next_siblings:
-        if not hasattr(el, "name") or el.name is None:
-            continue
-        if el.name in ("h1", "h2", "h3"):
+    heading = None
+    for h in soup.find_all("h2"):
+        if _is_rounds_heading(h.get_text(" ", strip=True)):
+            heading = h
+            break
+    if not heading:
+        return rounds
+
+    current_name = ""
+    for node in heading.next_siblings:
+        name = getattr(node, "name", None)
+
+        if name in ("h1", "h2", "h3"):
             break
 
-        if el.name == "table":
-            for row in el.find_all("tr"):
-                cells = row.find_all(["td", "th"])
-                if cells:
-                    r_name = cells[0].get_text(strip=True).rstrip(":")
-                    r_topics = (
-                        cells[1].get_text(", ", strip=True) if len(cells) > 1 else ""
-                    )
-                    if r_name:
-                        rounds.append((r_name, r_topics))
+        if name == "br":
+            continue
 
-        elif el.name == "p":
-            el_text = el.get_text(" ", strip=True)
-            if el_text:
-                rounds.append(_extract_round_from_text(el, el_text))
+        if name == "span":
+            classes = node.get("class") or []
+            if "text-neutral-500" in classes:
+                topics = node.get_text(" ", strip=True)
+                rounds.append((current_name, topics))
+                current_name = ""
+            continue
 
-        elif el.name in ("ul", "ol"):
-            for li in el.find_all("li"):
-                li_text = li.get_text(" ", strip=True)
-                if li_text:
-                    rounds.append(_extract_round_from_text(li, li_text))
-
-        elif el.name == "div":
-            # Раунды иногда лежат в div-обёртках с параграфами внутри
-            children = el.find_all(["p", "li"], recursive=True)
-            if children:
-                for child in children:
-                    child_text = child.get_text(" ", strip=True)
-                    if child_text:
-                        rounds.append(_extract_round_from_text(child, child_text))
-            else:
-                div_text = el.get_text(" ", strip=True)
-                if div_text:
-                    rounds.append(_extract_round_from_text(el, div_text))
+        if name is None:
+            # текстовый узел вида "Название раунда:"
+            text = str(node).strip()
+            if text:
+                current_name = text.rstrip(":").strip()
 
     return rounds
+
+
+def _parse_category_percentages(soup: BeautifulSoup) -> dict[str, int]:
+    """Парсит таблицу с процентами категорий (Видеоигры/Музыка/Кино/Мемы/
+    Обществ. н./Аниме) — секция идёт после строки-разделителя 'Категории'."""
+    percentages: dict[str, int] = {}
+
+    marker = None
+    for td in soup.find_all("td", attrs={"colspan": "4"}):
+        if td.get_text(strip=True) == "Категории":
+            marker = td.find_parent("tr")
+            break
+    if not marker:
+        return percentages
+
+    for row in marker.find_next_siblings("tr"):
+        cells = row.find_all("td")
+        if len(cells) != 2:
+            continue  # это уже не категория (например, следующая секция)
+        name = cells[0].get_text(strip=True)
+        pct_match = re.search(r"\d+", cells[1].get_text(strip=True))
+        if pct_match:
+            percentages[name] = int(pct_match.group())
+
+    return percentages
+
+
+def _determine_color(category_percentages: dict[str, int]) -> int:
+    for cat in CATEGORY_PRIORITY:
+        if category_percentages.get(cat, 0) > 50:
+            return CATEGORY_COLORS[cat]
+    return DEFAULT_COLOR
 
 
 def parse_package(pkg_id: int) -> dict:
     """Парсит страницу конкретного пакета."""
     url = f"{BASE_URL}/packages/{pkg_id}"
     soup = BeautifulSoup(fetch(url), "html.parser")
-    page_text = soup.get_text(" ", strip=True)
 
     # Название
-    h1 = soup.find("h1")
-    name = h1.get_text(strip=True) if h1 else f"Пакет #{pkg_id}"
+    title_el = soup.find("h1", attrs={"itemprop": re.compile(r"\bname\b")})
+    name = title_el.get_text(strip=True) if title_el else f"Пакет #{pkg_id}"
 
-    # Автор + дата + URL автора (для кликабельного имени в Discord)
-    author, date_str, author_url = "", "", ""
-    for h2 in soup.find_all("h2"):
-        author_a = h2.find("a", href=re.compile(r"/authors/"))
+    # Автор + ссылка на его страницу (без даты — по запросу убрана)
+    author, author_url = "", ""
+    author_span = soup.find(attrs={"itemprop": "author"})
+    if author_span:
+        author_a = author_span.find("a")
         if author_a:
-            author = author_a.get_text(strip=True)
+            name_el = author_a.find(attrs={"itemprop": "name"})
+            author = name_el.get_text(strip=True) if name_el else author_a.get_text(strip=True)
             href = author_a.get("href", "")
             author_url = (BASE_URL + href) if href.startswith("/") else href
-            date_str = h2.get_text(" ", strip=True).replace(author, "").strip()
-            break
 
-    # Теги
-    tags = [
-        a.get_text(strip=True)
-        for a in soup.find_all("a", href=re.compile(r"/tags/"))
-    ]
+    # Теги (rel="tag", в отличие от категорий — rel="category")
+    tags = [a.get_text(strip=True) for a in soup.find_all("a", rel="tag")]
 
-    # Количество вопросов (из боковой панели — «635 вопросов»)
+    # Размер файла
+    size_el = soup.find(attrs={"itemprop": "contentSize"})
+    file_size = size_el.get_text(strip=True) if size_el else ""
+
+    # Количество вопросов — первая выделенная строка таблицы распределения,
+    # например "84 вопроса"
     question_count = ""
-    q_match = re.search(r"(\d[\d\xa0\u202f\s]*)\s*вопросов", page_text)
-    if q_match:
-        question_count = re.sub(r"[\s\xa0\u202f]+", "", q_match.group(1))
+    q_cell = soup.find("td", string=re.compile(r"вопрос"))
+    if q_cell:
+        q_match = re.search(r"\d+", q_cell.get_text(strip=True))
+        if q_match:
+            question_count = q_match.group()
 
-    # Размер файла из строки вида «Название.siq (307,9 МБ)»
-    file_size = ""
-    size_match = re.search(r"\.siq\s*\(([^)]+)\)", page_text)
-    if size_match:
-        file_size = size_match.group(1).strip()
-
-    # Описание — параграфы сразу после первого <ul> (тегов), до любого заголовка
-    description = ""
-    tags_ul = soup.find("ul")
-    if tags_ul:
-        desc_parts: list[str] = []
-        for el in tags_ul.next_siblings:
-            if not hasattr(el, "name") or el.name is None:
-                continue
-            if el.name in ("h1", "h2", "h3"):
-                break
-            if el.name == "p":
-                t = el.get_text(" ", strip=True)
-                if t:
-                    desc_parts.append(t)
-        description = " ".join(desc_parts).strip()
-
+    # Описание
+    desc_el = soup.find("p", attrs={"itemprop": "description"})
+    description = desc_el.get_text(" ", strip=True) if desc_el else ""
     if len(description) > 350:
         description = description[:350] + "…"
 
-    # Темы в раундах — ищем заголовок по всему документу (надёжнее, чем
-    # рассчитывать на конкретную позицию относительно <ul> с тегами)
-    rounds: list[tuple[str, str]] = []
-    rounds_heading = None
-    for tag in soup.find_all(["h2", "h3"]):
-        if _is_rounds_heading(tag.get_text(" ", strip=True)):
-            rounds_heading = tag
-            break
+    # Темы в раундах
+    rounds = _parse_rounds(soup)
 
-    if rounds_heading:
-        rounds = _parse_rounds_section(rounds_heading)
+    # Проценты по категориям (для выбора цвета эмбеда)
+    category_percentages = _parse_category_percentages(soup)
 
     return {
         "id": pkg_id,
         "name": name,
         "author": author,
         "author_url": author_url,
-        "date": date_str,
         "tags": tags[:8],
         "description": description,
         "rounds": rounds,
         "question_count": question_count,
         "file_size": file_size,
+        "category_percentages": category_percentages,
         "url": url,
         "dl_url": f"{BASE_URL}/packages/{pkg_id}/direct_download",
         "logo_url": f"{BASE_URL}/packages/{pkg_id}/logo.webp",
@@ -197,31 +205,22 @@ def send_embed(pkg: dict) -> None:
     if pkg["tags"]:
         desc_parts.append("\n🏷️ " + "  •  ".join(pkg["tags"]))
 
-    author_name = (
-        f"{pkg['author']}  —  {pkg['date']}".strip(" —")
-        if pkg["author"]
-        else "SIBrowser"
-    )
-
     embed: dict = {
         "title": pkg["name"],
         "url": pkg["url"],
-        "color": DISCORD_COLOR,
-        "author": {"name": author_name},
-        # thumbnail вместо image — картинка станет маленькой, в углу эмбеда
+        "color": _determine_color(pkg["category_percentages"]),
+        "author": {"name": pkg["author"] or "SIBrowser"},
         "thumbnail": {"url": pkg["logo_url"]},
         "fields": [],
         "footer": {"text": "SIBrowser — пакеты для Своей Игры"},
     }
 
-    # Кликабельное имя автора → его страница на SIBrowser
     if pkg.get("author_url"):
         embed["author"]["url"] = pkg["author_url"]
 
     if desc_parts:
         embed["description"] = "\n".join(desc_parts)
 
-    # Количество вопросов + размер (inline, в одну строку)
     if pkg.get("question_count"):
         embed["fields"].append({
             "name": "❓ Вопросов",
@@ -235,7 +234,6 @@ def send_embed(pkg: dict) -> None:
             "inline": True,
         })
 
-    # Темы в раундах
     if pkg.get("rounds"):
         lines: list[str] = [
             f"**{r_name}:** {r_topics}" if r_name else r_topics
@@ -247,15 +245,12 @@ def send_embed(pkg: dict) -> None:
             "inline": False,
         })
 
-    # Поле "Прямое скачивание" убрано по запросу.
-    # Ссылка на скачивание пакета всё ещё доступна через pkg["dl_url"],
-    # если понадобится вернуть — см. закомментированный блок ниже.
-    #
-    # embed["fields"].append({
-    #     "name": "📥 Прямое скачивание",
-    #     "value": f"[Скачать пакет]({pkg['dl_url']})",
-    #     "inline": False,
-    # })
+    # Кнопка/ссылка на скачивание — возвращена по запросу
+    embed["fields"].append({
+        "name": "📥 Прямое скачивание",
+        "value": f"[Скачать пакет]({pkg['dl_url']})",
+        "inline": False,
+    })
 
     resp = requests.post(DISCORD_WEBHOOK, json={"embeds": [embed]}, timeout=15)
     resp.raise_for_status()
