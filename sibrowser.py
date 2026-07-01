@@ -71,17 +71,22 @@ def _parse_rounds(soup: BeautifulSoup, title_el=None) -> list[tuple[str, str]]:
 
     heading = None
     if title_el is not None:
-        for h in title_el.find_all_next(["h1", "h2"]):
+        for h in title_el.find_all_next(["h1", "h2", "h3", "h4"]):
             if h.name == "h1":
                 break  # начался блок другого пакета — не заходим туда
             if _is_rounds_heading(h.get_text(" ", strip=True)):
                 heading = h
                 break
-    else:
-        for h in soup.find_all("h2"):
+
+    if heading is None:
+        # Запасной вариант: если ограниченный поиск ничего не нашёл (возможно,
+        # заголовок оформлен другим тегом или структура страницы отличается),
+        # ищем по всему документу — лучше показать что-то, чем ничего.
+        for h in soup.find_all(["h2", "h3", "h4"]):
             if _is_rounds_heading(h.get_text(" ", strip=True)):
                 heading = h
                 break
+
     if not heading:
         return rounds
 
@@ -89,7 +94,7 @@ def _parse_rounds(soup: BeautifulSoup, title_el=None) -> list[tuple[str, str]]:
     for node in heading.next_siblings:
         name = getattr(node, "name", None)
 
-        if name in ("h1", "h2", "h3"):
+        if name in ("h1", "h2", "h3", "h4"):
             break
 
         if name == "br":
@@ -228,7 +233,6 @@ def send_embed(pkg: dict) -> None:
         "author": {"name": pkg["author"] or "SIBrowser"},
         "thumbnail": {"url": pkg["logo_url"]},
         "fields": [],
-        "footer": {"text": "SIBrowser — пакеты для Своей Игры"},
     }
 
     if pkg.get("author_url"):
