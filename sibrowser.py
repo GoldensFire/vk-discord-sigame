@@ -8,6 +8,11 @@ from bs4 import BeautifulSoup
 BASE_URL = "https://www.sibrowser.ru"
 LAST_ID_FILE = "last_package_id.txt"
 DISCORD_WEBHOOK = os.environ.get("DISCORD_WEBHOOK_SIB")
+
+# Цвет полоски слева в эмбеде Discord (десятичное значение HEX-цвета).
+# Поменять цвет — просто подставь свой HEX без "#" и с префиксом 0x.
+# Примеры: красный 0xE53935, зелёный 0x43A047, фиолетовый 0x8E44AD,
+# золотой 0xF1C40F, чёрный 0x000000.
 DISCORD_COLOR = 0x1A56DB
 
 HEADERS = {
@@ -32,6 +37,65 @@ def get_ids_from_main_page() -> list[int]:
 
 def _is_rounds_heading(text: str) -> bool:
     return bool(re.search(r"тем[аы]?\s+в\s+раунд", text.lower()))
+
+
+def _extract_round_from_text(label_el, full_text: str) -> tuple[str, str]:
+    """Разбивает элемент вида '<b>Название:</b> темы...' на (название, темы)."""
+    bold_el = label_el.find(["b", "strong"]) if hasattr(label_el, "find") else None
+    if bold_el:
+        r_name = bold_el.get_text(strip=True).rstrip(":")
+        r_topics = full_text[len(r_name):].lstrip(": ").strip()
+        return r_name, r_topics
+    return "", full_text
+
+
+def _parse_rounds_section(heading) -> list[tuple[str, str]]:
+    """Идёт по соседним элементам после заголовка 'Темы в раундах'
+    и вытаскивает пары (название раунда, темы) из p / table / ul / div."""
+    rounds: list[tuple[str, str]] = []
+
+    for el in heading.next_siblings:
+        if not hasattr(el, "name") or el.name is None:
+            continue
+        if el.name in ("h1", "h2", "h3"):
+            break
+
+        if el.name == "table":
+            for row in el.find_all("tr"):
+                cells = row.find_all(["td", "th"])
+                if cells:
+                    r_name = cells[0].get_text(strip=True).rstrip(":")
+                    r_topics = (
+                        cells[1].get_text(", ", strip=True) if len(cells) > 1 else ""
+                    )
+                    if r_name:
+                        rounds.append((r_name, r_topics))
+
+        elif el.name == "p":
+            el_text = el.get_text(" ", strip=True)
+            if el_text:
+                rounds.append(_extract_round_from_text(el, el_text))
+
+        elif el.name in ("ul", "ol"):
+            for li in el.find_all("li"):
+                li_text = li.get_text(" ", strip=True)
+                if li_text:
+                    rounds.append(_extract_round_from_text(li, li_text))
+
+        elif el.name == "div":
+            # Раунды иногда лежат в div-обёртках с параграфами внутри
+            children = el.find_all(["p", "li"], recursive=True)
+            if children:
+                for child in children:
+                    child_text = child.get_text(" ", strip=True)
+                    if child_text:
+                        rounds.append(_extract_round_from_text(child, child_text))
+            else:
+                div_text = el.get_text(" ", strip=True)
+                if div_text:
+                    rounds.append(_extract_round_from_text(el, div_text))
+
+    return rounds
 
 
 def parse_package(pkg_id: int) -> dict:
@@ -73,64 +137,36 @@ def parse_package(pkg_id: int) -> dict:
     if size_match:
         file_size = size_match.group(1).strip()
 
-    # Описание и Темы в раундах
+    # Описание — параграфы сразу после первого <ul> (тегов), до любого заголовка
     description = ""
-    rounds: list[tuple[str, str]] = []
-
     tags_ul = soup.find("ul")
     if tags_ul:
         desc_parts: list[str] = []
-        in_rounds = False
-
         for el in tags_ul.next_siblings:
-            # Текстовые узлы между тегами
-            if not hasattr(el, "name"):
-                raw = str(el).strip()
-                if raw and not in_rounds:
-                    desc_parts.append(raw)
+            if not hasattr(el, "name") or el.name is None:
                 continue
-
-            el_text = el.get_text(" ", strip=True)
-
-            if el.name in ("h2", "h3"):
-                if _is_rounds_heading(el_text):
-                    in_rounds = True
-                else:
-                    break  # другой заголовок — выходим
-                continue
-
-            if in_rounds:
-                # Раунды могут быть в таблице
-                if el.name == "table":
-                    for row in el.find_all("tr"):
-                        cells = row.find_all(["td", "th"])
-                        if cells:
-                            r_name = cells[0].get_text(strip=True).rstrip(":")
-                            r_topics = (
-                                cells[1].get_text(", ", strip=True)
-                                if len(cells) > 1
-                                else ""
-                            )
-                            if r_name:
-                                rounds.append((r_name, r_topics))
-                    break
-                # Раунды в параграфах вида «<b>Раунд:</b> тема1, тема2…»
-                if el.name == "p" and el_text:
-                    bold_el = el.find(["b", "strong"])
-                    if bold_el:
-                        r_name = bold_el.get_text(strip=True).rstrip(":")
-                        r_topics = el_text[len(r_name):].lstrip(": ").strip()
-                        rounds.append((r_name, r_topics))
-                    else:
-                        rounds.append(("", el_text))
-            else:
-                if el.name == "p" and el_text:
-                    desc_parts.append(el_text)
-
+            if el.name in ("h1", "h2", "h3"):
+                break
+            if el.name == "p":
+                t = el.get_text(" ", strip=True)
+                if t:
+                    desc_parts.append(t)
         description = " ".join(desc_parts).strip()
 
     if len(description) > 350:
         description = description[:350] + "…"
+
+    # Темы в раундах — ищем заголовок по всему документу (надёжнее, чем
+    # рассчитывать на конкретную позицию относительно <ul> с тегами)
+    rounds: list[tuple[str, str]] = []
+    rounds_heading = None
+    for tag in soup.find_all(["h2", "h3"]):
+        if _is_rounds_heading(tag.get_text(" ", strip=True)):
+            rounds_heading = tag
+            break
+
+    if rounds_heading:
+        rounds = _parse_rounds_section(rounds_heading)
 
     return {
         "id": pkg_id,
@@ -172,7 +208,8 @@ def send_embed(pkg: dict) -> None:
         "url": pkg["url"],
         "color": DISCORD_COLOR,
         "author": {"name": author_name},
-        "image": {"url": pkg["logo_url"]},
+        # thumbnail вместо image — картинка станет маленькой, в углу эмбеда
+        "thumbnail": {"url": pkg["logo_url"]},
         "fields": [],
         "footer": {"text": "SIBrowser — пакеты для Своей Игры"},
     }
@@ -210,12 +247,15 @@ def send_embed(pkg: dict) -> None:
             "inline": False,
         })
 
-    # Прямое скачивание
-    embed["fields"].append({
-        "name": "📥 Прямое скачивание",
-        "value": f"[Скачать пакет]({pkg['dl_url']})",
-        "inline": False,
-    })
+    # Поле "Прямое скачивание" убрано по запросу.
+    # Ссылка на скачивание пакета всё ещё доступна через pkg["dl_url"],
+    # если понадобится вернуть — см. закомментированный блок ниже.
+    #
+    # embed["fields"].append({
+    #     "name": "📥 Прямое скачивание",
+    #     "value": f"[Скачать пакет]({pkg['dl_url']})",
+    #     "inline": False,
+    # })
 
     resp = requests.post(DISCORD_WEBHOOK, json={"embeds": [embed]}, timeout=15)
     resp.raise_for_status()
