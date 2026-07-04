@@ -7,6 +7,12 @@ from bs4 import BeautifulSoup
 
 BASE_URL = "https://www.sibrowser.ru"
 LAST_ID_FILE = "last_package_id.txt"
+# Строки "автор\tназвание\tid_сообщения_в_discord" для всех паков, которые
+# когда-либо отправлялись. Нужно, чтобы при редактировании пака на сайте
+# (сайт присваивает новый ID) в Discord не появлялось новое сообщение —
+# вместо этого редактируется уже существующее, чтобы ссылка на скачивание
+# (и остальные данные) в нём стали актуальными.
+SEEN_PACKS_FILE = "seen_packages.txt"
 DISCORD_WEBHOOK = os.environ.get("DISCORD_WEBHOOK_SIB")
 
 # Цвет полоски слева в эмбеде Discord по умолчанию (если ни одна
@@ -233,8 +239,7 @@ def _truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def send_embed(pkg: dict) -> None:
-    """Отправляет Discord Embed для одного пакета."""
+def _build_embed(pkg: dict) -> dict:
     desc_parts: list[str] = []
     if pkg["description"]:
         desc_parts.append(pkg["description"])
@@ -290,7 +295,27 @@ def send_embed(pkg: dict) -> None:
         "inline": False,
     })
 
-    resp = requests.post(DISCORD_WEBHOOK, json={"embeds": [embed]}, timeout=15)
+    return embed
+
+
+def send_embed(pkg: dict) -> str:
+    """Отправляет новое Discord-сообщение с эмбедом. Возвращает ID сообщения."""
+    embed = _build_embed(pkg)
+    resp = requests.post(
+        DISCORD_WEBHOOK, params={"wait": "true"}, json={"embeds": [embed]}, timeout=15
+    )
+    resp.raise_for_status()
+    return str(resp.json()["id"])
+
+
+def edit_embed(message_id: str, pkg: dict) -> None:
+    """Обновляет уже существующее сообщение (в т.ч. ссылку на скачивание)."""
+    embed = _build_embed(pkg)
+    resp = requests.patch(
+        f"{DISCORD_WEBHOOK}/messages/{message_id}",
+        json={"embeds": [embed]},
+        timeout=15,
+    )
     resp.raise_for_status()
 
 
@@ -305,6 +330,28 @@ def read_last_id() -> int | None:
 def write_last_id(pkg_id: int) -> None:
     with open(LAST_ID_FILE, "w", encoding="utf-8") as f:
         f.write(str(pkg_id))
+
+
+def _pack_key(pkg: dict) -> tuple[str, str]:
+    return (pkg["author"].strip().lower(), pkg["name"].strip().lower())
+
+
+def read_seen_packs() -> dict[tuple[str, str], str]:
+    try:
+        lines = open(SEEN_PACKS_FILE, encoding="utf-8").read().splitlines()
+    except FileNotFoundError:
+        return {}
+    seen: dict[tuple[str, str], str] = {}
+    for line in lines:
+        parts = line.split("\t", 2)
+        if len(parts) == 3:
+            seen[(parts[0], parts[1])] = parts[2]
+    return seen
+
+
+def append_seen_pack(key: tuple[str, str], message_id: str) -> None:
+    with open(SEEN_PACKS_FILE, "a", encoding="utf-8") as f:
+        f.write(f"{key[0]}\t{key[1]}\t{message_id}\n")
 
 
 def main() -> None:
@@ -334,15 +381,33 @@ def main() -> None:
 
     print(f"🆕 Новых пакетов: {len(new_ids)}")
     sent_max = last_id
+    seen_packs = read_seen_packs()
 
     for pkg_id in new_ids:
         print(f"  → Парсю пакет ID={pkg_id}…")
         try:
             pkg = parse_package(pkg_id)
-            send_embed(pkg)
-            sent_max = max(sent_max, pkg_id)
+            key = _pack_key(pkg)
+            message_id = seen_packs.get(key)
             q = pkg.get("question_count", "?")
-            print(f"     ✅ «{pkg['name']}» ({q} вопр.) отправлен в Discord")
+
+            if message_id:
+                try:
+                    edit_embed(message_id, pkg)
+                    print(f"     🔄 «{pkg['name']}» ({q} вопр.) — обновлена ссылка в существующем сообщении")
+                except requests.exceptions.HTTPError:
+                    # Старое сообщение недоступно (удалено вручную и т.п.) — публикуем заново.
+                    message_id = send_embed(pkg)
+                    seen_packs[key] = message_id
+                    append_seen_pack(key, message_id)
+                    print(f"     ✅ «{pkg['name']}» ({q} вопр.) — старое сообщение не найдено, отправлено новое")
+            else:
+                message_id = send_embed(pkg)
+                seen_packs[key] = message_id
+                append_seen_pack(key, message_id)
+                print(f"     ✅ «{pkg['name']}» ({q} вопр.) отправлен в Discord")
+
+            sent_max = max(sent_max, pkg_id)
             time.sleep(1)
         except Exception as e:
             print(f"     ❌ Ошибка для ID={pkg_id}: {e}", file=sys.stderr)
