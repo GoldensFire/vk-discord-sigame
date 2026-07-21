@@ -42,12 +42,49 @@ def fetch(url: str) -> str:
     return resp.text
 
 
-def get_ids_from_main_page() -> list[int]:
-    """Возвращает все ID пакетов с главной страницы (от новых к старым)."""
-    html = fetch(BASE_URL)
+MAX_PAGES_SAFETY = 100  # ~500 паков; защита от бесконечного цикла при испорченном last_package_id.txt
+
+
+def _get_ids_from_page(page: int) -> list[int]:
+    """ID пакетов с одной страницы ленты (от новых к старым)."""
+    url = BASE_URL if page == 1 else f"{BASE_URL}/?page={page}"
+    html = fetch(url)
     return list(dict.fromkeys(
         int(m) for m in re.findall(r"/packages/(\d+)/direct_download", html)
     ))
+
+
+def get_new_ids(last_id: int) -> list[int]:
+    """Собирает все ID пакетов новее last_id, листая страницы ленты.
+
+    На сайте всего 5 пакетов на странице, а крон гоняется несколько раз
+    за ночь — если кто-то заливает больше 5 паков подряд (или просто
+    активность на сайте высокая), старые паки из этой партии успевают
+    уйти со страницы 1 ДО следующего запуска. Раньше скрипт смотрел
+    только на главную страницу и такие паки терял навсегда. Теперь идём
+    вглубь ленты, пока не наткнёмся на уже отправленный ID (или пустую
+    страницу) — гарантируя, что в диапазоне (last_id, max_id] не
+    останется пропусков.
+    """
+    new_ids: list[int] = []
+    page = 1
+    while page <= MAX_PAGES_SAFETY:
+        ids = _get_ids_from_page(page)
+        if not ids:
+            break
+        new_here = [i for i in ids if i > last_id]
+        new_ids.extend(new_here)
+        if len(new_here) < len(ids):
+            # среди id этой страницы нашёлся уже виденный — дальше только старое
+            break
+        page += 1
+    else:
+        print(
+            f"⚠️  Достигнут предел в {MAX_PAGES_SAFETY} страниц — "
+            "часть новых паков могла быть не найдена в этом запуске.",
+            file=sys.stderr,
+        )
+    return new_ids
 
 
 def _is_rounds_heading(text: str) -> bool:
@@ -359,31 +396,37 @@ def main() -> None:
         sys.exit("❌ Ошибка: переменная окружения DISCORD_WEBHOOK_SIB не задана.")
 
     print("Получаю список пакетов с SIBrowser…")
-    all_ids = get_ids_from_main_page()
-
-    if not all_ids:
-        print("На главной странице пакеты не найдены.")
-        return
-
-    max_id = max(all_ids)
     last_id = read_last_id()
 
     if last_id is None:
+        first_page_ids = _get_ids_from_page(1)
+        if not first_page_ids:
+            print("На главной странице пакеты не найдены.")
+            return
+        max_id = max(first_page_ids)
         write_last_id(max_id)
         print(f"✅ Первый запуск. Сохранён ID: {max_id}. В Discord ничего не отправлено.")
         return
 
-    new_ids = sorted(i for i in all_ids if i > last_id)
+    new_ids = sorted(set(get_new_ids(last_id)))
 
     if not new_ids:
-        print(f"⏸  Новых пакетов нет. Максимальный ID: {max_id}, сохранённый: {last_id}.")
+        print(f"⏸  Новых пакетов нет. Сохранённый ID: {last_id}.")
         return
 
     print(f"🆕 Новых пакетов: {len(new_ids)}")
     sent_max = last_id
+    stopped_early = False
     seen_packs = read_seen_packs()
 
     for pkg_id in new_ids:
+        if stopped_early:
+            # Не продвигаем last_id дальше первой ошибки — иначе более ранний
+            # (упавший) пак навсегда выпадет из диапазона "id > last_id" и
+            # никогда не будет отправлен повторно на следующем запуске.
+            print(f"  ⏭  Откладываю ID={pkg_id} до следующего запуска (была ошибка на более раннем ID)")
+            continue
+
         print(f"  → Парсю пакет ID={pkg_id}…")
         try:
             pkg = parse_package(pkg_id)
@@ -407,14 +450,17 @@ def main() -> None:
                 append_seen_pack(key, message_id)
                 print(f"     ✅ «{pkg['name']}» ({q} вопр.) отправлен в Discord")
 
-            sent_max = max(sent_max, pkg_id)
+            sent_max = pkg_id
             time.sleep(1)
         except Exception as e:
             print(f"     ❌ Ошибка для ID={pkg_id}: {e}", file=sys.stderr)
+            stopped_early = True
 
     if sent_max > last_id:
         write_last_id(sent_max)
         print(f"✅ Готово! ID обновлён до {sent_max}.")
+    if stopped_early:
+        print("⚠️  Были ошибки — часть паков попробуем отправить на следующем запуске.", file=sys.stderr)
 
 
 if __name__ == "__main__":
