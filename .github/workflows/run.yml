@@ -4,6 +4,14 @@ on:
   schedule:
     - cron: '0 * * * *'   # каждый час (было: '0 */6 * * *')
   workflow_dispatch:        # ручной запуск из вкладки Actions
+    inputs:
+      force_rewind_posts:
+        description: 'Бэкафилл: отправить N последних постов заново, независимо от сохранённого last_id (пусто = обычный запуск)'
+        required: false
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
   forward:
@@ -31,6 +39,7 @@ jobs:
         env:
           VK_TOKEN: ${{ secrets.VK_TOKEN }}
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          FORCE_REWIND_POSTS: ${{ github.event.inputs.force_rewind_posts }}
         run: python script.py
 
       # Сохраняем обновлённый last_post_id.txt для следующего запуска

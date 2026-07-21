@@ -14,13 +14,18 @@ VK_API_VERSION = "5.131"
 VK_TOKEN = os.environ.get("VK_TOKEN")
 DISCORD_WEBHOOK = os.environ.get("DISCORD_WEBHOOK")
 
+# Одноразовый бэкафилл: сколько последних постов считать "новыми" в этом
+# запуске независимо от сохранённого last_id (используется через
+# workflow_dispatch input, см. run.yml). Пусто/не задано — обычная работа.
+FORCE_REWIND_POSTS = os.environ.get("FORCE_REWIND_POSTS")
 
-def get_vk_posts() -> list[dict]:
-    """Получить последние посты со стены группы VK."""
+
+def get_vk_posts(count: int = 20) -> list[dict]:
+    """Получить последние посты со стены группы VK (новые первыми)."""
     url = "https://api.vk.com/method/wall.get"
     params = {
         "owner_id": GROUP_ID,
-        "count": 5,
+        "count": count,
         "filter": "owner",
         "access_token": VK_TOKEN,
         "v": VK_API_VERSION,
@@ -37,14 +42,11 @@ def get_vk_posts() -> list[dict]:
     return data["response"]["items"]
 
 
-def get_latest_post(posts: list[dict]) -> dict | None:
-    """Вернуть самый свежий незакреплённый пост."""
-    if not posts:
-        return None
-    # is_pinned == 1 — закреплённый пост, пропускаем его
-    if posts[0].get("is_pinned"):
-        return posts[1] if len(posts) > 1 else None
-    return posts[0]
+def get_non_pinned_posts(posts: list[dict]) -> list[dict]:
+    """Убирает закреплённый пост (is_pinned) и сортирует от новых к старым."""
+    non_pinned = [p for p in posts if not p.get("is_pinned")]
+    non_pinned.sort(key=lambda p: p["id"], reverse=True)
+    return non_pinned
 
 
 def read_last_id() -> int | None:
@@ -138,33 +140,54 @@ def main() -> None:
         sys.exit("❌ Ошибка: переменная окружения DISCORD_WEBHOOK не задана.")
 
     print(f"Проверяю стену группы {GROUP_ID}…")
-    posts = get_vk_posts()
-    post = get_latest_post(posts)
+    posts = get_non_pinned_posts(get_vk_posts())
 
-    if post is None:
+    if not posts:
         print("Посты не найдены — завершаю работу.")
         return
 
-    post_id: int = post["id"]
-    post_text: str = post.get("text", "")
-    post_url = f"https://vk.com/wall{GROUP_ID}_{post_id}"
-    photo_urls = get_photo_urls(post)
-
     last_id = read_last_id()
 
+    if FORCE_REWIND_POSTS:
+        n = int(FORCE_REWIND_POSTS)
+        forced_last_id = posts[n]["id"] if n < len(posts) else 0
+        print(f"⚙️  FORCE_REWIND_POSTS={n}: считаю last_id={forced_last_id} вместо сохранённого {last_id}.")
+        last_id = forced_last_id
+
     if last_id is None:
-        # Первый запуск — сохраняем ID, ничего не отправляем в Discord
-        write_last_id(post_id)
-        print(f"✅ Первый запуск. Сохранён ID: {post_id}. В Discord ничего не отправлено.")
+        # Первый запуск — сохраняем ID самого свежего поста, ничего не отправляем
+        write_last_id(posts[0]["id"])
+        print(f"✅ Первый запуск. Сохранён ID: {posts[0]['id']}. В Discord ничего не отправлено.")
         return
 
-    if post_id > last_id:
-        print(f"🆕 Новый пост ID={post_id} (предыдущий={last_id}). Отправляю в Discord…")
-        send_to_discord(post_text, post_url, photo_urls)
-        write_last_id(post_id)
-        print(f"✅ Успешно отправлено! Картинок в посте: {len(photo_urls)}")
-    else:
-        print(f"⏸  Новых постов нет. Текущий ID={post_id}, сохранённый={last_id}.")
+    # От старых к новым — чтобы в Discord посты появились в том же порядке,
+    # в каком выходили в VK, а не в порядке "самый свежий первым".
+    new_posts = sorted((p for p in posts if p["id"] > last_id), key=lambda p: p["id"])
+
+    if not new_posts:
+        print(f"⏸  Новых постов нет. Сохранённый ID={last_id}.")
+        return
+
+    print(f"🆕 Новых постов: {len(new_posts)}")
+    sent_max = last_id
+    for post in new_posts:
+        post_id: int = post["id"]
+        post_text: str = post.get("text", "")
+        post_url = f"https://vk.com/wall{GROUP_ID}_{post_id}"
+        photo_urls = get_photo_urls(post)
+        try:
+            send_to_discord(post_text, post_url, photo_urls)
+            sent_max = post_id
+            print(f"  ✅ ID={post_id} отправлен. Картинок: {len(photo_urls)}")
+        except Exception as e:
+            # Не продвигаем last_id дальше первой ошибки — иначе более ранний
+            # (упавший) пост навсегда выпадет из диапазона "id > last_id".
+            print(f"  ❌ Ошибка для ID={post_id}: {e}", file=sys.stderr)
+            break
+
+    if sent_max > last_id:
+        write_last_id(sent_max)
+        print(f"✅ Готово! ID обновлён до {sent_max}.")
 
 
 if __name__ == "__main__":
