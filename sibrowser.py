@@ -243,9 +243,14 @@ def parse_package(pkg_id: int) -> dict:
         if q_match:
             question_count = q_match.group()
 
-    # Описание
-    desc_el = soup.find("p", attrs={"itemprop": "description"})
-    description = desc_el.get_text(" ", strip=True) if desc_el else ""
+    # Описание — раньше лежало в <p itemprop="description">, но сайт сменил
+    # вёрстку: теперь это один или несколько <p class="pt-2"> сразу после
+    # таблицы категорий (itemprop="description" остался только в блоке
+    # "Похожие пакеты", который уже вырезан выше через decompose()).
+    desc_paragraphs = soup.select("p.pt-2")
+    description = " ".join(
+        p.get_text(" ", strip=True) for p in desc_paragraphs if p.get_text(strip=True)
+    )
     if len(description) > 350:
         description = description[:350] + "…"
 
