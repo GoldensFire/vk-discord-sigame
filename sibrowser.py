@@ -334,36 +334,18 @@ def _build_embed(pkg: dict) -> dict:
     # внутри embed-поля (реального изменения размера шрифта тут нет).
     embed["fields"].append({
         "name": "\u200b",
-        "value": f"📥 **[Скачать пакет]({pkg['dl_url']})**",
+        "value": f"▶️ **[Играть]({pkg['play_url']})**\n📥 **[Скачать пакет]({pkg['dl_url']})**",
         "inline": False,
     })
 
     return embed
 
 
-def _build_components(pkg: dict) -> list[dict]:
-    """Кнопка «Играть» — как на самой странице пакета на SIBrowser.
-    Тип 5 = link-button: открывает URL напрямую, интеракции/бота не требует,
-    поэтому работает и через обычный webhook."""
-    return [{
-        "type": 1,  # Action Row
-        "components": [{
-            "type": 2,  # Button
-            "style": 5,  # Link
-            "label": "▶️ Играть",
-            "url": pkg["play_url"],
-        }],
-    }]
-
-
 def send_embed(pkg: dict) -> str:
     """Отправляет новое Discord-сообщение с эмбедом. Возвращает ID сообщения."""
     embed = _build_embed(pkg)
     resp = requests.post(
-        DISCORD_WEBHOOK,
-        params={"wait": "true"},
-        json={"embeds": [embed], "components": _build_components(pkg)},
-        timeout=15,
+        DISCORD_WEBHOOK, params={"wait": "true"}, json={"embeds": [embed]}, timeout=15
     )
     resp.raise_for_status()
     return str(resp.json()["id"])
@@ -374,7 +356,7 @@ def edit_embed(message_id: str, pkg: dict) -> None:
     embed = _build_embed(pkg)
     resp = requests.patch(
         f"{DISCORD_WEBHOOK}/messages/{message_id}",
-        json={"embeds": [embed], "components": _build_components(pkg)},
+        json={"embeds": [embed]},
         timeout=15,
     )
     resp.raise_for_status()
