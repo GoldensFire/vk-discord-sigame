@@ -279,7 +279,61 @@ def parse_package(pkg_id: int) -> dict:
 
 
 def _truncate(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+# Лимиты Discord для embed. Если их превысить, Discord отвечает 400 Bad Request
+# и пакет не публикуется. Названия паков на сайте иногда бывают длиннее 256
+# символов (например, ID=25876), поэтому перед отправкой подрезаем все поля.
+DISCORD_TITLE_LIMIT = 256
+DISCORD_DESCRIPTION_LIMIT = 4096
+DISCORD_AUTHOR_NAME_LIMIT = 256
+DISCORD_FIELD_NAME_LIMIT = 256
+DISCORD_FIELD_VALUE_LIMIT = 1024
+DISCORD_EMBED_TOTAL_LIMIT = 6000
+
+
+def _fit_embed(embed: dict) -> dict:
+    """Подрезает поля embed до лимитов Discord, не меняя остальные данные."""
+    if embed.get("title"):
+        embed["title"] = _truncate(embed["title"], DISCORD_TITLE_LIMIT)
+    if embed.get("description"):
+        embed["description"] = _truncate(embed["description"], DISCORD_DESCRIPTION_LIMIT)
+
+    author = embed.get("author")
+    if author and author.get("name"):
+        author["name"] = _truncate(author["name"], DISCORD_AUTHOR_NAME_LIMIT)
+
+    fields = embed.get("fields", [])
+    for field in fields:
+        if field.get("name"):
+            field["name"] = _truncate(field["name"], DISCORD_FIELD_NAME_LIMIT)
+        if field.get("value"):
+            field["value"] = _truncate(field["value"], DISCORD_FIELD_VALUE_LIMIT)
+
+    # Общий лимит 6000 символов на embed. При нашей структуре до него дело
+    # почти не доходит, но пусть лучше текст описания чуть укоротится, чем
+    # вся публикация упадёт с 400.
+    def embed_length() -> int:
+        total = len(embed.get("title", "")) + len(embed.get("description", ""))
+        total += len(author.get("name", "")) if author else 0
+        total += len(embed.get("footer", {}).get("text", ""))
+        total += sum(
+            len(field.get("name", "")) + len(field.get("value", ""))
+            for field in fields
+        )
+        return total
+
+    excess = embed_length() - DISCORD_EMBED_TOTAL_LIMIT
+    if excess > 0 and embed.get("description"):
+        embed["description"] = _truncate(
+            embed["description"],
+            max(0, len(embed["description"]) - excess),
+        )
+
+    return embed
 
 
 def _build_embed(pkg: dict) -> dict:
@@ -338,28 +392,54 @@ def _build_embed(pkg: dict) -> dict:
         "inline": False,
     })
 
-    return embed
+    return _fit_embed(embed)
+
+
+def _discord_request(method: str, url: str, **kwargs) -> requests.Response:
+    """Запрос к Discord с учётом лимита 30 сообщений в минуту на webhook."""
+    resp = None
+    for attempt in range(5):
+        resp = requests.request(method, url, timeout=15, **kwargs)
+        if resp.status_code != 429:
+            break
+        try:
+            retry_after = float(resp.json().get("retry_after", 1))
+        except (ValueError, TypeError):
+            retry_after = float(resp.headers.get("Retry-After", 1) or 1)
+        retry_after = min(max(retry_after, 1), 60)
+        print(
+            f"  ⏳ Discord rate limit, жду {retry_after:.0f} с "
+            f"(попытка {attempt + 1}/5)…",
+            file=sys.stderr,
+        )
+        time.sleep(retry_after)
+
+    if not resp.ok:
+        print(
+            f"  ❌ Discord ответил {resp.status_code}: {resp.text[:1000]}",
+            file=sys.stderr,
+        )
+    resp.raise_for_status()
+    return resp
 
 
 def send_embed(pkg: dict) -> str:
     """Отправляет новое Discord-сообщение с эмбедом. Возвращает ID сообщения."""
     embed = _build_embed(pkg)
-    resp = requests.post(
-        DISCORD_WEBHOOK, params={"wait": "true"}, json={"embeds": [embed]}, timeout=15
+    resp = _discord_request(
+        "POST", DISCORD_WEBHOOK, params={"wait": "true"}, json={"embeds": [embed]}
     )
-    resp.raise_for_status()
     return str(resp.json()["id"])
 
 
 def edit_embed(message_id: str, pkg: dict) -> None:
     """Обновляет уже существующее сообщение (в т.ч. ссылку на скачивание)."""
     embed = _build_embed(pkg)
-    resp = requests.patch(
+    _discord_request(
+        "PATCH",
         f"{DISCORD_WEBHOOK}/messages/{message_id}",
         json={"embeds": [embed]},
-        timeout=15,
     )
-    resp.raise_for_status()
 
 
 def read_last_id() -> int | None:
