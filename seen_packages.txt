@@ -435,3 +435,6 @@ xcmotpitel	xctl big солянка №1	1577264757277200508
 xcmotpitel	anime xctl №1	1577264769109327934
 magneticalsmith	#79 музпак (плейлист: сергей старых/magicalstarykh)	1577264778265493526
 fier_o_fire	кошачий бред №2	1577264787208015873
+cmotpitel	isaac pack4_xctl	1577730575048118454
+xcmotpitel	солянка xctl №5	1577730594496970964
+lord	пак № 23	1577730605091790901
