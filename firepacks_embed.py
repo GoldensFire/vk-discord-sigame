@@ -23,7 +23,7 @@ from firepacks_bars import MUSIC_TOPIC, is_musical, topic_info, universe_of
 IS_COMPONENTS_V2 = 1 << 15  # 32768
 DISCORD_TITLE_LIMIT = 200
 DISCORD_AUTHOR_NAME_LIMIT = 200
-DISCORD_ROUNDS_LIMIT = 1400
+DISCORD_ROUNDS_LIMIT = 2400
 DISCORD_V2_TEXT_TOTAL_LIMIT = 3950
 
 SIZE_LIMIT_BYTES = 150 * 1024 * 1024  # 150 МБ — предел SIGame
@@ -47,18 +47,20 @@ TOPIC_COLORS: dict[str, int] = {
 }
 DEFAULT_COLOR = 0x4F8CFF
 
+AUTHOR_ICON = "<:author:1522484049669656669>"
+
 TOPIC_ICONS: dict[str, str] = {
-    "anime": "🌸",
+    "anime": "<:ayaya:1522434151070961694>",
     "manga": "📖",
-    "games": "🎮",
-    "movies": "🎬",
-    "cartoons": "🎨",
+    "games": "<:game:1522429013845475488>",
+    "movies": "<:kino:1522428934317150372>",
+    "cartoons": "<:mult:1525527676389953546>",
     "books": "📚",
     "comics": "💬",
-    "music": "🎵",
-    "sport": "⚽",
-    "mixed": "🧩",
-    "other": "🧩",
+    "music": "<:music:1522429322672210081>",
+    "sport": "<:sport:1585544911321702442>",
+    "mixed": "<:solyanka:1522429084615970928>",
+    "other": "<:solyanka:1522429084615970928>",
     "misc": "📦",
 }
 
@@ -203,7 +205,7 @@ def _build_type_line(pack: dict[str, Any], facets: dict[str, Any]) -> str:
 
     # Музыкальный поверх основного типа
     if is_musical(pack, facets) and primary != MUSIC_TOPIC:
-        parts.append("🎵 **Музпак**")
+        parts.append(f"{TOPIC_ICONS['music']} **Музпак**")
 
     # Мемность — только если публично включена на сайте
     meme = pack.get("meme")
@@ -272,7 +274,7 @@ def pack_title(pack: dict[str, Any]) -> str:
 
 def _build_rounds_text(pack: dict[str, Any], limit: int = DISCORD_ROUNDS_LIMIT) -> str:
     rounds = pack.get("rounds") or []
-    lines: list[str] = []
+    blocks: list[str] = []
     for rnd in rounds:
         r_name = (rnd.get("name") or "").strip()
         themes = [
@@ -280,14 +282,14 @@ def _build_rounds_text(pack: dict[str, Any], limit: int = DISCORD_ROUNDS_LIMIT) 
             for t in (rnd.get("themes") or [])
         ]
         themes = [t for t in themes if t]
-        topics_str = ", ".join(themes)
-        if r_name and topics_str:
-            lines.append(f"**{r_name}:** {topics_str}")
-        elif r_name:
+        lines: list[str] = []
+        if r_name:
             lines.append(f"**{r_name}**")
-        elif topics_str:
-            lines.append(topics_str)
-    return _truncate("\n".join(lines), limit)
+        for theme in themes:
+            lines.append(f"- {theme}")
+        if lines:
+            blocks.append("\n".join(lines))
+    return _truncate("\n".join(blocks), limit)
 
 
 def _build_author(pack: dict[str, Any], base_url: str) -> dict[str, str]:
@@ -324,9 +326,9 @@ def build_message(
     author_name = _truncate(author["name"], DISCORD_AUTHOR_NAME_LIMIT)
     author_url = author.get("url")
     if author_url:
-        author_line = f"**[{_escape_link_text(author_name)}]({author_url})**"
+        author_line = f"{AUTHOR_ICON} **[{_escape_link_text(author_name)}]({author_url})**"
     else:
-        author_line = f"**{author_name}**"
+        author_line = f"{AUTHOR_ICON} **{author_name}**"
 
     title_line = f"### [{_escape_link_text(name)}]({pack_url(pack, base_url)})"
     type_line = _build_type_line(pack, facets)
