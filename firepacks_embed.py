@@ -274,7 +274,7 @@ def pack_title(pack: dict[str, Any]) -> str:
 
 def _build_rounds_text(pack: dict[str, Any], limit: int = DISCORD_ROUNDS_LIMIT) -> str:
     rounds = pack.get("rounds") or []
-    blocks: list[str] = []
+    lines: list[str] = []
     for rnd in rounds:
         r_name = (rnd.get("name") or "").strip()
         themes = [
@@ -282,14 +282,14 @@ def _build_rounds_text(pack: dict[str, Any], limit: int = DISCORD_ROUNDS_LIMIT) 
             for t in (rnd.get("themes") or [])
         ]
         themes = [t for t in themes if t]
-        lines: list[str] = []
-        if r_name:
+        topics_str = ", ".join(themes)
+        if r_name and topics_str:
+            lines.append(f"**{r_name}:** {topics_str}")
+        elif r_name:
             lines.append(f"**{r_name}**")
-        for theme in themes:
-            lines.append(f"- {theme}")
-        if lines:
-            blocks.append("\n".join(lines))
-    return _truncate("\n".join(blocks), limit)
+        elif topics_str:
+            lines.append(topics_str)
+    return _truncate("\n".join(lines), limit)
 
 
 def _build_author(pack: dict[str, Any], base_url: str) -> dict[str, str]:
