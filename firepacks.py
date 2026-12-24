@@ -266,7 +266,7 @@ def _render_locally(pack_ids: list[int], out_dir: Path, facets: dict[str, Any]) 
                 print(f"  ⏭ Пак #{pid} пропущен (Steam-only или нет ссылки)")
                 continue
             bars_png = _capture_bars_png(pack, facets, shotter)
-            embed = build_embed(pack, facets, base_url=BASE_URL)
+            embed = build_embed(pack, facets, base_url=BASE_URL, has_bars_image=bool(bars_png))
             (out_dir / f"pack_{pid}_embed.json").write_text(
                 json.dumps(embed, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
@@ -354,7 +354,7 @@ def main() -> None:
                     print(f"  ⏭ Пак #{pid} пропущен (Steam-only или без ссылки)")
                     continue
                 bars_png = _capture_bars_png(pack, facets, shotter)
-                embed = build_embed(pack, facets, base_url=BASE_URL)
+                embed = build_embed(pack, facets, base_url=BASE_URL, has_bars_image=bool(bars_png))
                 p_hash = payload_hash(embed, bars_png)
                 pkey = str(pack.get("packKey") or pack["id"])
                 existing = sent_map.get(pkey) if update_state else None
@@ -430,13 +430,13 @@ def main() -> None:
                 continue
 
             try:
-                embed = build_embed(pack, facets, base_url=BASE_URL)
-                # Для уже отправленных сначала сверяем текстовый хэш, чтобы не открывать
+                # Для уже отправленных сначала сверяем хэш данных, чтобы не открывать
                 # браузер впустую на каждом часовом запуске для неизменившихся паков.
                 if action == "maybe_edit" and existing:
+                    preview_embed = build_embed(pack, facets, base_url=BASE_URL, has_bars_image=True)
                     meta_hash = payload_hash(
                         {
-                            "embed": embed,
+                            "embed": preview_embed,
                             "topicShares": pack.get("topicShares"),
                             "genres": pack.get("genres"),
                             "decades": pack.get("decades"),
@@ -450,6 +450,7 @@ def main() -> None:
                     if existing.get("hash") == meta_hash:
                         continue
                     bars_png = _capture_bars_png(pack, facets, shotter)
+                    embed = build_embed(pack, facets, base_url=BASE_URL, has_bars_image=bool(bars_png))
                     msg_id = existing.get("message_id")
                     try:
                         _send_or_edit(webhook, embed, bars_png, message_id=msg_id)
@@ -469,6 +470,8 @@ def main() -> None:
                     }
                     time.sleep(1.2)
                 else:
+                    bars_png = _capture_bars_png(pack, facets, shotter)
+                    embed = build_embed(pack, facets, base_url=BASE_URL, has_bars_image=bool(bars_png))
                     meta_hash = payload_hash(
                         {
                             "embed": embed,
@@ -482,7 +485,6 @@ def main() -> None:
                         },
                         None,
                     )
-                    bars_png = _capture_bars_png(pack, facets, shotter)
                     msg_id = _send_or_edit(webhook, embed, bars_png)
                     sent_map[pkey] = {
                         "id": pid,

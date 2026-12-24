@@ -78,7 +78,8 @@ class SiteScreenshotter:
             shares.wait_for(state="visible", timeout=self.timeout_ms)
             page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
 
-            # Делаем аккуратную карточку шириной 520px — ровно в ширину Discord embed
+            # Оптимальная ширина 440px (2× = 880px): внутри Discord embed.image (400px)
+            # шрифт остаётся крупным и максимально читаемым без открытия картинки.
             page.evaluate(
                 """() => {
                     const el = document.querySelector('.card .shares');
@@ -87,7 +88,7 @@ class SiteScreenshotter:
                     el.style.padding = '12px 14px';
                     el.style.borderRadius = '10px';
                     el.style.border = '1px solid #272c37';
-                    el.style.width = '520px';
+                    el.style.width = '440px';
                     el.style.boxSizing = 'border-box';
                 }"""
             )

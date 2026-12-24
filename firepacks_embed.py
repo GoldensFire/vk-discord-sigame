@@ -207,11 +207,6 @@ def _build_type_line(pack: dict[str, Any], facets: dict[str, Any]) -> str:
     if is_musical(pack, facets) and primary != MUSIC_TOPIC:
         parts.append("🎵 **Музпак**")
 
-    # Серия паков автора
-    series = pack.get("series")
-    if isinstance(series, dict) and series.get("name"):
-        parts.append(f"📦 **Серия: {series['name']}**")
-
     # Мемность — только если публично включена на сайте
     meme = pack.get("meme")
     if facets.get("memesPublic") and isinstance(meme, dict) and meme.get("state") == "meme":
@@ -365,24 +360,15 @@ def build_embed(
     pack: dict[str, Any],
     facets: dict[str, Any],
     base_url: str = "https://firepacks.net",
+    has_bars_image: bool = False,
 ) -> dict[str, Any]:
-    """Собирает полный Discord embed для пака FirePacks.
-
-    Картинка полосок НЕ ставится в embed.image намеренно: в Discord наличие
-    embed.image сужает весь embed до ~432px, а без него embed занимает полную
-    ширину 520px (как у SIBrowser), при этом скрин полосок идёт вложением
-    сразу под карточкой в том же сообщении.
-    """
+    """Собирает полный Discord embed для пака FirePacks."""
     name = (pack.get("name") or pack.get("fileName") or f"Пакет #{pack['id']}").strip()
 
     desc_blocks: list[str] = []
     type_line = _build_type_line(pack, facets)
     if type_line:
         desc_blocks.append(type_line)
-
-    meta_text = _build_meta_block(pack, facets)
-    if meta_text:
-        desc_blocks.append(meta_text)
 
     comment = _clean_comment(pack.get("commentText"))
     if comment:
@@ -411,6 +397,14 @@ def build_embed(
             "inline": False,
         })
 
+    meta_text = _build_meta_block(pack, facets)
+    if meta_text:
+        embed["fields"].append({
+            "name": "\u200b",
+            "value": meta_text,
+            "inline": False,
+        })
+
     size_bytes = pack.get("size")
     size_str = format_size(size_bytes)
     size_suffix = ""
@@ -431,6 +425,9 @@ def build_embed(
         "value": "\n".join(link_lines),
         "inline": False,
     })
+
+    if has_bars_image:
+        embed["image"] = {"url": "attachment://shares.png"}
 
     return _fit_embed(embed)
 
