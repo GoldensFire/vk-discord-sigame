@@ -1,0 +1,63 @@
+name: FirePacks → Discord
+
+on:
+  schedule:
+    # Каждый час в :15 — сразу после ежечасного обхода FirePacks
+    - cron: "15 * * * *"
+  workflow_dispatch:
+    inputs:
+      pack_ids:
+        description: "Отправить конкретные ID паков через запятую (например: 27716,27710,27676,27724)"
+        required: false
+        default: ""
+      use_test_webhook:
+        description: "Отправить в DISCORD_WEBHOOK_TEST вместо боевого канала"
+        type: boolean
+        required: false
+        default: false
+      init_only:
+        description: "Только зафиксировать текущий last_vk_ts без отправки в Discord"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests pillow
+
+      - name: Run FirePacks → Discord
+        env:
+          DISCORD_WEBHOOK_FIREPACKS: ${{ secrets.DISCORD_WEBHOOK_FIREPACKS }}
+          DISCORD_WEBHOOK_TEST: ${{ secrets.DISCORD_WEBHOOK_TEST }}
+          FIREPACKS_PACK_IDS: ${{ inputs.pack_ids }}
+          USE_TEST_WEBHOOK: ${{ inputs.use_test_webhook }}
+          FIREPACKS_INIT_ONLY: ${{ inputs.init_only }}
+        run: python firepacks.py
+
+      - name: Commit and push firepacks_state.json
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add firepacks_state.json
+          git diff --staged --quiet || (git commit -m "chore: update firepacks_state [skip ci]" && git push)
