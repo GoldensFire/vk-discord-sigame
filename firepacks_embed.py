@@ -2,11 +2,12 @@
 
 Правила отображения:
 - без тегов;
+- без ИИ-описания (summary), повторов, спецвопросов, языка пака и числа раундов/тем;
 - без средней/максимальной длительности медиафайлов;
-- без слова «AI» в тексте;
+- без слова «AI» в тексте и без процентов у типа пака;
 - без пометок «18+» и «Плагиат»;
 - полоски процентов прикрепляются PNG-картинкой (embed.image = attachment://shares.png);
-- постоянные ссылки /pack/{id}/play и /pack/{id}/download + «Скачать пакет в Steam» при наличии зеркала.
+- постоянные ссылки /pack/{id}/play и /pack/{id}/download (с весом) + «Скачать пакет в Steam» при наличии зеркала.
 """
 
 from __future__ import annotations
@@ -191,12 +192,8 @@ def _build_type_line(pack: dict[str, Any], facets: dict[str, Any]) -> str:
         pack_name = info["packName"]
         if uni:
             parts.append(f"{icon} **{pack_name} ({uni['name']})**")
-        elif primary in ("mixed", "other", "misc", "unknown"):
-            parts.append(f"{icon} **{pack_name}**")
         else:
-            pct = round(float(pack.get("primaryShare") or 0) * 100)
-            label = f"{pack_name} {pct}%" if pct > 0 else pack_name
-            parts.append(f"{icon} **{label}**")
+            parts.append(f"{icon} **{pack_name}**")
 
     # Предмет пака («целиком про одно»), если это не вселенная
     if not uni:
@@ -204,14 +201,11 @@ def _build_type_line(pack: dict[str, Any], facets: dict[str, Any]) -> str:
         franchises = pack.get("franchises") or []
         top = franchises[0] if franchises else None
         if top and float(top.get("share") or 0) >= own:
-            pct = round(float(top["share"]) * 100)
-            parts.append(f"🎯 **{top['name']} {pct}%**")
+            parts.append(f"🎯 **{top['name']}**")
 
     # Музыкальный поверх основного типа
     if is_musical(pack, facets) and primary != MUSIC_TOPIC:
-        m_pct = round(float((pack.get("topicShares") or {}).get(MUSIC_TOPIC) or 0) * 100)
-        m_label = f"Музпак {m_pct}%" if m_pct > 0 else "Музпак"
-        parts.append(f"🎵 **{m_label}**")
+        parts.append("🎵 **Музпак**")
 
     # Серия паков автора
     series = pack.get("series")
@@ -221,8 +215,7 @@ def _build_type_line(pack: dict[str, Any], facets: dict[str, Any]) -> str:
     # Мемность — только если публично включена на сайте
     meme = pack.get("meme")
     if facets.get("memesPublic") and isinstance(meme, dict) and meme.get("state") == "meme":
-        m_pct = round(float(meme.get("share") or 0) * 100)
-        parts.append(f"🤡 **Мемный {m_pct}%**" if m_pct > 0 else "🤡 **Мемный**")
+        parts.append("🤡 **Мемный**")
 
     # Уровень сложности (если у пака уже есть статистика SIGame)
     stats = pack.get("stats")
@@ -233,98 +226,18 @@ def _build_type_line(pack: dict[str, Any], facets: dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
-def _build_repeats_line(pack: dict[str, Any], facets: dict[str, Any]) -> str:
-    if universe_of(pack, facets):
-        return ""
-    own = float(facets.get("subjectPackShare") or 0.5)
-    items = [
-        f
-        for f in (pack.get("franchises") or [])
-        if f.get("kind") == "work" and float(f.get("share") or 0) < own
-    ]
-    if not items:
-        return ""
-
-    total = sum(max(0, int(f.get("themes") or 0) - 1) for f in items)
-    share = min(1.0, sum(float(f.get("share") or 0) for f in items))
-    pct = round(share * 100)
-    alarm = _alarm_emoji(
-        share,
-        facets.get("repeatWarnShare"),
-        facets.get("repeatAlarmShare"),
-    )
-
-    shown = [f"{f['name']} ×{f['themes']}" for f in items[:REPEATS_HEAD]]
-    hidden = len(items) - len(shown)
-    tail = f" *(и ещё {hidden})*" if hidden > 0 else ""
-
-    return f"🔁 **Повторы:** {total} ({pct}%{alarm}) — {', '.join(shown)}{tail}"
-
-
 def _build_meta_block(pack: dict[str, Any], facets: dict[str, Any]) -> str:
-    """Строка данных пака: вопросы, размер, язык, спецвопросы, длительность пака,
-    чужие ссылки и аудитория (без средней/максимальной длительности медиа и без слова AI).
-    """
+    """Строка данных пака: вопросы, расчётная длительность пака, чужие ссылки и аудитория."""
     lines: list[str] = []
 
-    # Строка 1: вопросы (+ раунды/темы), размер, язык
     row1: list[str] = []
     q_count = pack.get("questionCount")
     if q_count:
-        r_count = pack.get("roundCount")
-        t_count = pack.get("themeCount")
-        sub_parts: list[str] = []
-        if r_count:
-            sub_parts.append(f"{r_count} {plural_ru(r_count, 'раунд', 'раунда', 'раундов')}")
-        if t_count:
-            sub_parts.append(f"{t_count} {plural_ru(t_count, 'тема', 'темы', 'тем')}")
-        sub = f" *({' · '.join(sub_parts)})*" if sub_parts else ""
-        row1.append(f"❓ **{q_count}** вопр.{sub}")
-
-    size_bytes = pack.get("size")
-    size_str = format_size(size_bytes)
-    if size_str:
-        size_warn = " 🔴 >150 МБ" if (size_bytes and size_bytes > SIZE_LIMIT_BYTES) else ""
-        row1.append(f"💾 **{size_str}**{size_warn}")
-
-    lang = _lang_badge(pack.get("language"))
-    if lang:
-        row1.append(f"🌐 **{lang}**")
-
-    if row1:
-        lines.append(" · ".join(row1))
-
-    # Строка 2: спецвопросы, расчётная длительность пака, чужие ссылки
-    row2: list[str] = []
-    special_count = pack.get("specialCount")
-    if special_count is not None:
-        if special_count == 0:
-            row2.append("⚡ Спецвопросы: **0**")
-        else:
-            share = (special_count / q_count) if (q_count and q_count > 0) else None
-            alarm = _alarm_emoji(
-                share,
-                facets.get("specialWarnShare"),
-                facets.get("specialAlarmShare"),
-            )
-            special_names = facets.get("specialNames") or {}
-            stat = pack.get("specialStat") or {}
-            breakdown = [
-                f"{special_names.get(k, k)} ×{v}"
-                for k, v in sorted(stat.items(), key=lambda kv: -kv[1])
-                if v
-            ]
-            details: list[str] = []
-            if share is not None:
-                details.append(f"{round(share * 100)}%{alarm}")
-            if breakdown:
-                details.append(", ".join(breakdown))
-            suffix = f" ({' — '.join(details)})" if details else ""
-            row2.append(f"⚡ Спецвопросы: **{special_count}**{suffix}")
+        row1.append(f"❓ **{q_count}** вопр.")
 
     dur = format_pack_duration(pack.get("packDuration"))
     if dur:
-        row2.append(f"⏱️ **{dur}**")
+        row1.append(f"⏱️ **{dur}**")
 
     offsite = pack.get("offsite")
     if isinstance(offsite, dict):
@@ -336,12 +249,11 @@ def _build_meta_block(pack: dict[str, Any], facets: dict[str, Any]) -> str:
             warn = float(facets.get("offsiteWarnShare") or 0.1)
             if ext_share >= warn:
                 alarm = _alarm_emoji(ext_share, warn, facets.get("offsiteBrokenShare"))
-                row2.append(f"🔗 Вне пака: **{round(ext_share * 100)}%**{alarm}")
+                row1.append(f"🔗 Вне пака: **{round(ext_share * 100)}%**{alarm}")
 
-    if row2:
-        lines.append(" · ".join(row2))
+    if row1:
+        lines.append(" · ".join(row1))
 
-    # Строка 3: целевая аудитория (без упоминания AI)
     audience = pack.get("audience")
     if (
         isinstance(audience, dict)
@@ -463,17 +375,9 @@ def build_embed(
     if type_line:
         desc_blocks.append(type_line)
 
-    summary = (pack.get("summary") or "").strip()
-    if summary:
-        desc_blocks.append(f"*{summary}*")
-
     comment = _clean_comment(pack.get("commentText"))
     if comment:
         desc_blocks.append(comment)
-
-    repeats = _build_repeats_line(pack, facets)
-    if repeats:
-        desc_blocks.append(repeats)
 
     embed: dict[str, Any] = {
         "title": name,
@@ -506,13 +410,20 @@ def build_embed(
             "inline": False,
         })
 
+    size_bytes = pack.get("size")
+    size_str = format_size(size_bytes)
+    size_suffix = ""
+    if size_str:
+        size_warn = " 🔴 >150 МБ" if (size_bytes and size_bytes > SIZE_LIMIT_BYTES) else ""
+        size_suffix = f" ({size_str}{size_warn})"
+
     link_lines = [
         f"▶️ **[Играть]({play_url(pack, base_url)})**",
-        f"📥 **[Скачать пакет]({download_url(pack, base_url)})**",
+        f"📥 **[Скачать пакет]({download_url(pack, base_url)})**{size_suffix}",
     ]
     st_url = steam_url(pack)
     if st_url:
-        link_lines.append(f"🎮 **[Скачать пакет в Steam]({st_url})**")
+        link_lines.append(f"📥 **[Скачать пакет в Steam]({st_url})**")
 
     embed["fields"].append({
         "name": "\u200b",
