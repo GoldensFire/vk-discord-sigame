@@ -1,12 +1,11 @@
-"""Сборка Discord Embed для пака FirePacks.
+"""Сборка Discord-карточки (Components V2) для пака FirePacks.
 
 Правила отображения:
-- без тегов;
-- без ИИ-описания (summary), повторов, спецвопросов, языка пака и числа раундов/тем;
-- без средней/максимальной длительности медиафайлов;
-- без слова «AI» в тексте и без процентов у типа пака;
+- широкий контейнер Components V2 (Container + Section/Thumbnail + TextDisplay + MediaGallery);
+- без тегов, ИИ-описания (summary), повторов, спецвопросов, языка пака, серии и числа раундов/тем;
+- без средней/максимальной длительности медиафайлов и без слова «AI»;
 - без пометок «18+» и «Плагиат»;
-- полоски процентов прикрепляются PNG-картинкой (embed.image = attachment://shares.png);
+- полоски процентов прикрепляются PNG-картинкой внизу карточки (MediaGallery → attachment://shares.png);
 - постоянные ссылки /pack/{id}/play и /pack/{id}/download (с весом) + «Скачать пакет в Steam» при наличии зеркала.
 """
 
@@ -20,13 +19,12 @@ from urllib.parse import quote
 
 from firepacks_bars import MUSIC_TOPIC, is_musical, topic_info, universe_of
 
-# Лимиты Discord Embed API
-DISCORD_TITLE_LIMIT = 256
-DISCORD_DESCRIPTION_LIMIT = 4096
-DISCORD_AUTHOR_NAME_LIMIT = 256
-DISCORD_FIELD_NAME_LIMIT = 256
-DISCORD_FIELD_VALUE_LIMIT = 1024
-DISCORD_EMBED_TOTAL_LIMIT = 6000
+# Лимиты Discord Components V2
+IS_COMPONENTS_V2 = 1 << 15  # 32768
+DISCORD_TITLE_LIMIT = 200
+DISCORD_AUTHOR_NAME_LIMIT = 200
+DISCORD_ROUNDS_LIMIT = 1400
+DISCORD_V2_TEXT_TOTAL_LIMIT = 3950
 
 SIZE_LIMIT_BYTES = 150 * 1024 * 1024  # 150 МБ — предел SIGame
 AUTHORS_SHOWN = 8
@@ -263,7 +261,16 @@ def _build_meta_block(pack: dict[str, Any], facets: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _build_rounds_text(pack: dict[str, Any]) -> str:
+def _escape_link_text(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+
+
+def pack_title(pack: dict[str, Any]) -> str:
+    raw = (pack.get("name") or pack.get("fileName") or f"Пакет #{pack['id']}").strip()
+    return _truncate(raw, DISCORD_TITLE_LIMIT)
+
+
+def _build_rounds_text(pack: dict[str, Any], limit: int = DISCORD_ROUNDS_LIMIT) -> str:
     rounds = pack.get("rounds") or []
     lines: list[str] = []
     for rnd in rounds:
@@ -280,7 +287,7 @@ def _build_rounds_text(pack: dict[str, Any]) -> str:
             lines.append(f"**{r_name}**")
         elif topics_str:
             lines.append(topics_str)
-    return _truncate("\n".join(lines), DISCORD_FIELD_VALUE_LIMIT)
+    return _truncate("\n".join(lines), limit)
 
 
 def _build_author(pack: dict[str, Any], base_url: str) -> dict[str, str]:
@@ -305,105 +312,32 @@ def _build_author(pack: dict[str, Any], base_url: str) -> dict[str, str]:
     return author_obj
 
 
-def _embed_length(embed: dict[str, Any]) -> int:
-    total = len(embed.get("title", "")) + len(embed.get("description", ""))
-    author = embed.get("author")
-    if author:
-        total += len(author.get("name", ""))
-    footer = embed.get("footer")
-    if footer:
-        total += len(footer.get("text", ""))
-    for field in embed.get("fields", []):
-        total += len(field.get("name", "")) + len(field.get("value", ""))
-    return total
-
-
-def _fit_embed(embed: dict[str, Any]) -> dict[str, Any]:
-    """Подрезает поля embed до жёстких лимитов Discord (6000 всего / 1024 на поле)."""
-    if embed.get("title"):
-        embed["title"] = _truncate(embed["title"], DISCORD_TITLE_LIMIT)
-    if embed.get("description"):
-        embed["description"] = _truncate(embed["description"], DISCORD_DESCRIPTION_LIMIT)
-    author = embed.get("author")
-    if author and author.get("name"):
-        author["name"] = _truncate(author["name"], DISCORD_AUTHOR_NAME_LIMIT)
-
-    fields = embed.get("fields", [])
-    for field in fields:
-        if field.get("name"):
-            field["name"] = _truncate(field["name"], DISCORD_FIELD_NAME_LIMIT)
-        if field.get("value"):
-            field["value"] = _truncate(field["value"], DISCORD_FIELD_VALUE_LIMIT)
-
-    # Если суммарно всё равно больше 6000 — сначала ужимаем «Темы»,
-    # потом description, не трогая кнопки ссылок.
-    excess = _embed_length(embed) - DISCORD_EMBED_TOTAL_LIMIT
-    if excess > 0:
-        for field in fields:
-            if field.get("name") == "Темы" and field.get("value"):
-                cut = min(excess, max(0, len(field["value"]) - 120))
-                if cut > 0:
-                    field["value"] = _truncate(field["value"], len(field["value"]) - cut)
-                    excess -= cut
-                break
-
-    if excess > 0 and embed.get("description"):
-        embed["description"] = _truncate(
-            embed["description"],
-            max(0, len(embed["description"]) - excess),
-        )
-
-    return embed
-
-
-def build_embed(
+def build_message(
     pack: dict[str, Any],
     facets: dict[str, Any],
     base_url: str = "https://firepacks.net",
     has_bars_image: bool = False,
 ) -> dict[str, Any]:
-    """Собирает полный Discord embed для пака FirePacks."""
-    name = (pack.get("name") or pack.get("fileName") or f"Пакет #{pack['id']}").strip()
+    """Собирает широкий Discord Components V2 payload для пака FirePacks."""
+    name = pack_title(pack)
+    author = _build_author(pack, base_url)
+    author_name = _truncate(author["name"], DISCORD_AUTHOR_NAME_LIMIT)
+    author_url = author.get("url")
+    if author_url:
+        author_line = f"**[{_escape_link_text(author_name)}]({author_url})**"
+    else:
+        author_line = f"**{author_name}**"
 
-    desc_blocks: list[str] = []
+    title_line = f"### [{_escape_link_text(name)}]({pack_url(pack, base_url)})"
     type_line = _build_type_line(pack, facets)
+
+    header_lines = [author_line, title_line]
     if type_line:
-        desc_blocks.append(type_line)
+        header_lines.append(type_line)
+    header_text = "\n".join(header_lines)
 
     comment = _clean_comment(pack.get("commentText"))
-    if comment:
-        desc_blocks.append(comment)
-
-    embed: dict[str, Any] = {
-        "title": name,
-        "url": pack_url(pack, base_url),
-        "color": determine_color(pack, facets),
-        "author": _build_author(pack, base_url),
-        "fields": [],
-    }
-
-    if desc_blocks:
-        embed["description"] = "\n\n".join(desc_blocks)
-
-    thumb = logo_url(pack, base_url)
-    if thumb:
-        embed["thumbnail"] = {"url": thumb}
-
-    rounds_text = _build_rounds_text(pack)
-    if rounds_text:
-        embed["fields"].append({
-            "name": "Темы",
-            "value": rounds_text,
-            "inline": False,
-        })
-
     meta_text = _build_meta_block(pack, facets)
-    if meta_text:
-        embed["fields"].append({
-            "name": "\u200b",
-            "value": meta_text,
-            "inline": False,
-        })
 
     size_bytes = pack.get("size")
     size_str = format_size(size_bytes)
@@ -419,23 +353,61 @@ def build_embed(
     st_url = steam_url(pack)
     if st_url:
         link_lines.append(f"📥 **[Скачать пакет в Steam]({st_url})**")
+    links_text = "\n".join(link_lines)
 
-    embed["fields"].append({
-        "name": "\u200b",
-        "value": "\n".join(link_lines),
-        "inline": False,
-    })
+    # Считаем остаток бюджета до 4000 символов под блок тем
+    fixed_len = len(header_text) + len(comment) + len(meta_text) + len(links_text) + 40
+    rounds_budget = max(120, min(DISCORD_ROUNDS_LIMIT, DISCORD_V2_TEXT_TOTAL_LIMIT - fixed_len))
+    rounds_text = _build_rounds_text(pack, limit=rounds_budget)
+
+    body_blocks: list[str] = []
+    if comment:
+        body_blocks.append(comment)
+    if rounds_text:
+        body_blocks.append(f"**Темы**\n{rounds_text}")
+    if meta_text:
+        body_blocks.append(meta_text)
+    body_blocks.append(links_text)
+    body_text = "\n\n".join(body_blocks)
+
+    container_children: list[dict[str, Any]] = []
+    thumb = logo_url(pack, base_url)
+    if thumb:
+        container_children.append({
+            "type": 9,  # Section
+            "components": [{"type": 10, "content": header_text}],
+            "accessory": {
+                "type": 11,  # Thumbnail
+                "media": {"url": thumb},
+            },
+        })
+    else:
+        container_children.append({"type": 10, "content": header_text})
+
+    container_children.append({"type": 10, "content": body_text})
 
     if has_bars_image:
-        embed["image"] = {"url": "attachment://shares.png"}
+        container_children.append({
+            "type": 12,  # MediaGallery
+            "items": [{"media": {"url": "attachment://shares.png"}}],
+        })
 
-    return _fit_embed(embed)
+    return {
+        "flags": IS_COMPONENTS_V2,
+        "components": [
+            {
+                "type": 17,  # Container
+                "accent_color": determine_color(pack, facets),
+                "components": container_children,
+            }
+        ],
+    }
 
 
-def payload_hash(embed: dict[str, Any], bars_png: bytes | None) -> str:
+def payload_hash(payload: dict[str, Any], bars_png: bytes | None) -> str:
     """Хэш содержимого сообщения для отслеживания обновлений (PATCH)."""
     h = hashlib.sha256()
-    h.update(json.dumps(embed, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    h.update(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8"))
     if bars_png:
         h.update(bars_png)
     return h.hexdigest()[:16]
