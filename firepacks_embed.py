@@ -340,12 +340,12 @@ def _fit_embed(embed: dict[str, Any]) -> dict[str, Any]:
         if field.get("value"):
             field["value"] = _truncate(field["value"], DISCORD_FIELD_VALUE_LIMIT)
 
-    # Если суммарно всё равно больше 6000 — сначала ужимаем «Темы в раундах»,
-    # потом description, не трогая блок данных и кнопки ссылок.
+    # Если суммарно всё равно больше 6000 — сначала ужимаем «Темы»,
+    # потом description, не трогая кнопки ссылок.
     excess = _embed_length(embed) - DISCORD_EMBED_TOTAL_LIMIT
     if excess > 0:
         for field in fields:
-            if field.get("name") == "📋 Темы в раундах" and field.get("value"):
+            if field.get("name") == "Темы" and field.get("value"):
                 cut = min(excess, max(0, len(field["value"]) - 120))
                 if cut > 0:
                     field["value"] = _truncate(field["value"], len(field["value"]) - cut)
@@ -365,15 +365,24 @@ def build_embed(
     pack: dict[str, Any],
     facets: dict[str, Any],
     base_url: str = "https://firepacks.net",
-    has_bars_image: bool = False,
 ) -> dict[str, Any]:
-    """Собирает полный Discord embed для пака FirePacks."""
+    """Собирает полный Discord embed для пака FirePacks.
+
+    Картинка полосок НЕ ставится в embed.image намеренно: в Discord наличие
+    embed.image сужает весь embed до ~432px, а без него embed занимает полную
+    ширину 520px (как у SIBrowser), при этом скрин полосок идёт вложением
+    сразу под карточкой в том же сообщении.
+    """
     name = (pack.get("name") or pack.get("fileName") or f"Пакет #{pack['id']}").strip()
 
     desc_blocks: list[str] = []
     type_line = _build_type_line(pack, facets)
     if type_line:
         desc_blocks.append(type_line)
+
+    meta_text = _build_meta_block(pack, facets)
+    if meta_text:
+        desc_blocks.append(meta_text)
 
     comment = _clean_comment(pack.get("commentText"))
     if comment:
@@ -394,18 +403,10 @@ def build_embed(
     if thumb:
         embed["thumbnail"] = {"url": thumb}
 
-    meta_text = _build_meta_block(pack, facets)
-    if meta_text:
-        embed["fields"].append({
-            "name": "📊 Данные пака",
-            "value": meta_text,
-            "inline": False,
-        })
-
     rounds_text = _build_rounds_text(pack)
     if rounds_text:
         embed["fields"].append({
-            "name": "📋 Темы в раундах",
+            "name": "Темы",
             "value": rounds_text,
             "inline": False,
         })
@@ -430,9 +431,6 @@ def build_embed(
         "value": "\n".join(link_lines),
         "inline": False,
     })
-
-    if has_bars_image:
-        embed["image"] = {"url": "attachment://shares.png"}
 
     return _fit_embed(embed)
 

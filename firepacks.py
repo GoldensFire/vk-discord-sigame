@@ -18,7 +18,8 @@ from typing import Any
 import requests
 
 from firepacks_bars import render_shares_png
-from firepacks_embed import build_embed, payload_hash
+from firepacks_embed import build_embed, pack_url, payload_hash
+from firepacks_screenshot import SiteScreenshotter
 
 BASE_URL = os.environ.get("FIREPACKS_BASE_URL", "https://firepacks.net").rstrip("/")
 STATE_FILE = os.environ.get("FIREPACKS_STATE_FILE", "firepacks_state.json")
@@ -240,26 +241,39 @@ def collect_recent_candidates(last_vk_ts: int) -> list[dict[str, Any]]:
     return collected
 
 
+def _capture_bars_png(
+    pack: dict[str, Any],
+    facets: dict[str, Any],
+    shotter: SiteScreenshotter,
+) -> bytes | None:
+    """Снимает живой скриншот `.shares` с сайта; при сбое — запасной рендер Pillow."""
+    png = shotter.capture_shares(pack_url(pack, BASE_URL))
+    if png:
+        return png
+    return render_shares_png(pack, facets)
+
+
 def _render_locally(pack_ids: list[int], out_dir: Path, facets: dict[str, Any]) -> None:
     """Локальный режим проверки: сохраняет JSON эмбедов и PNG полосок без отправки в Discord."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    for pid in pack_ids:
-        pack = fetch_package_by_id(pid)
-        if not pack:
-            print(f"  ⚠️ Пак #{pid} не найден")
-            continue
-        if not is_eligible_pack(pack):
-            print(f"  ⏭ Пак #{pid} пропущен (Steam-only или нет ссылки)")
-            continue
-        bars_png = render_shares_png(pack, facets)
-        embed = build_embed(pack, facets, base_url=BASE_URL, has_bars_image=bool(bars_png))
-        (out_dir / f"pack_{pid}_embed.json").write_text(
-            json.dumps(embed, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        if bars_png:
-            (out_dir / f"pack_{pid}_shares.png").write_bytes(bars_png)
-        print(f"  ✅ Сохранено: pack_{pid}_embed.json" + (f" + pack_{pid}_shares.png ({len(bars_png)} B)" if bars_png else ""))
+    with SiteScreenshotter() as shotter:
+        for pid in pack_ids:
+            pack = fetch_package_by_id(pid)
+            if not pack:
+                print(f"  ⚠️ Пак #{pid} не найден")
+                continue
+            if not is_eligible_pack(pack):
+                print(f"  ⏭ Пак #{pid} пропущен (Steam-only или нет ссылки)")
+                continue
+            bars_png = _capture_bars_png(pack, facets, shotter)
+            embed = build_embed(pack, facets, base_url=BASE_URL)
+            (out_dir / f"pack_{pid}_embed.json").write_text(
+                json.dumps(embed, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            if bars_png:
+                (out_dir / f"pack_{pid}_shares.png").write_bytes(bars_png)
+            print(f"  ✅ Сохранено: pack_{pid}_embed.json" + (f" + pack_{pid}_shares.png ({len(bars_png)} B)" if bars_png else ""))
 
 
 def _parse_pack_ids(raw: str) -> list[int]:
@@ -330,41 +344,42 @@ def main() -> None:
     if manual_ids:
         print(f"🧪 Ручной режим: отправляю паки {manual_ids}…")
         update_state = not _env_bool("USE_TEST_WEBHOOK")
-        for pid in manual_ids:
-            pack = fetch_package_by_id(pid)
-            if not pack:
-                print(f"  ⚠️ Пак #{pid} не найден", file=sys.stderr)
-                continue
-            if not is_eligible_pack(pack):
-                print(f"  ⏭ Пак #{pid} пропущен (Steam-only или без ссылки)")
-                continue
-            bars_png = render_shares_png(pack, facets)
-            embed = build_embed(pack, facets, base_url=BASE_URL, has_bars_image=bool(bars_png))
-            p_hash = payload_hash(embed, bars_png)
-            pkey = str(pack.get("packKey") or pack["id"])
-            existing = sent_map.get(pkey) if update_state else None
-            msg_id = existing.get("message_id") if existing else None
+        with SiteScreenshotter() as shotter:
+            for pid in manual_ids:
+                pack = fetch_package_by_id(pid)
+                if not pack:
+                    print(f"  ⚠️ Пак #{pid} не найден", file=sys.stderr)
+                    continue
+                if not is_eligible_pack(pack):
+                    print(f"  ⏭ Пак #{pid} пропущен (Steam-only или без ссылки)")
+                    continue
+                bars_png = _capture_bars_png(pack, facets, shotter)
+                embed = build_embed(pack, facets, base_url=BASE_URL)
+                p_hash = payload_hash(embed, bars_png)
+                pkey = str(pack.get("packKey") or pack["id"])
+                existing = sent_map.get(pkey) if update_state else None
+                msg_id = existing.get("message_id") if existing else None
 
-            if msg_id:
-                try:
-                    _send_or_edit(webhook, embed, bars_png, message_id=msg_id)
-                    print(f"  🔄 #{pid} «{embed['title']}» — обновлено")
-                except requests.exceptions.HTTPError:
+                if msg_id:
+                    try:
+                        _send_or_edit(webhook, embed, bars_png, message_id=msg_id)
+                        print(f"  🔄 #{pid} «{embed['title']}» — обновлено")
+                    except requests.exceptions.HTTPError:
+                        msg_id = _send_or_edit(webhook, embed, bars_png)
+                        print(f"  ✅ #{pid} «{embed['title']}» — отправлено заново")
+                else:
                     msg_id = _send_or_edit(webhook, embed, bars_png)
-                    print(f"  ✅ #{pid} «{embed['title']}» — отправлено заново")
-            else:
-                msg_id = _send_or_edit(webhook, embed, bars_png)
-                print(f"  ✅ #{pid} «{embed['title']}» — отправлено")
+                    print(f"  ✅ #{pid} «{embed['title']}» — отправлено")
 
-            if update_state:
-                sent_map[pkey] = {
-                    "id": pack["id"],
-                    "message_id": msg_id,
-                    "vk_ts": int(pack.get("vkTs") or 0),
-                    "file_ts": pack.get("fileTs"),
-                    "hash": p_hash,
-                }
-            time.sleep(1.2)
+                if update_state:
+                    sent_map[pkey] = {
+                        "id": pack["id"],
+                        "message_id": msg_id,
+                        "vk_ts": int(pack.get("vkTs") or 0),
+                        "file_ts": pack.get("fileTs"),
+                        "hash": p_hash,
+                    }
+                time.sleep(1.2)
 
         if update_state:
             save_state(STATE_FILE, state)
@@ -404,61 +419,87 @@ def main() -> None:
     stopped_early = False
     new_max_ts = last_vk_ts
 
-    for action, pack, existing in to_process:
-        pid = pack["id"]
-        pkey = str(pack.get("packKey") or pid)
-        vk_ts = int(pack.get("vkTs") or 0)
+    with SiteScreenshotter() as shotter:
+        for action, pack, existing in to_process:
+            pid = pack["id"]
+            pkey = str(pack.get("packKey") or pid)
+            vk_ts = int(pack.get("vkTs") or 0)
 
-        if stopped_early and action == "send":
-            print(f"  ⏭ Откладываю #{pid} до следующего запуска (была ошибка выше)")
-            continue
+            if stopped_early and action == "send":
+                print(f"  ⏭ Откладываю #{pid} до следующего запуска (была ошибка выше)")
+                continue
 
-        try:
-            bars_png = render_shares_png(pack, facets)
-            embed = build_embed(pack, facets, base_url=BASE_URL, has_bars_image=bool(bars_png))
-            p_hash = payload_hash(embed, bars_png)
-
-            if action == "maybe_edit" and existing:
-                if existing.get("hash") == p_hash:
-                    continue
-                msg_id = existing.get("message_id")
-                try:
-                    _send_or_edit(webhook, embed, bars_png, message_id=msg_id)
-                    edited_count += 1
-                    print(f"  🔄 #{pid} «{embed['title']}» — обновлено существующее сообщение")
-                except requests.exceptions.HTTPError as err:
-                    # Если сообщение было удалено вручную (404) — не плодим дубль в старой ленте,
-                    # просто помечаем хэш актуальным; прочие ошибки пробрасываем.
-                    if err.response is not None and err.response.status_code == 404:
-                        print(f"  ⚠️ Сообщение #{pid} удалено в Discord, пропускаю обновление")
-                    else:
-                        raise
-                sent_map[pkey] = {
-                    "id": pid,
-                    "message_id": msg_id,
-                    "vk_ts": vk_ts,
-                    "file_ts": pack.get("fileTs"),
-                    "hash": p_hash,
-                }
-                time.sleep(1.2)
-            else:
-                msg_id = _send_or_edit(webhook, embed, bars_png)
-                sent_map[pkey] = {
-                    "id": pid,
-                    "message_id": msg_id,
-                    "vk_ts": vk_ts,
-                    "file_ts": pack.get("fileTs"),
-                    "hash": p_hash,
-                }
-                sent_count += 1
-                if vk_ts > new_max_ts:
-                    new_max_ts = vk_ts
-                print(f"  ✅ #{pid} «{embed['title']}» отправлен в Discord")
-                time.sleep(1.2)
-        except Exception as err:
-            print(f"  ❌ Ошибка для #{pid}: {err}", file=sys.stderr)
-            if action == "send":
-                stopped_early = True
+            try:
+                embed = build_embed(pack, facets, base_url=BASE_URL)
+                # Для уже отправленных сначала сверяем текстовый хэш, чтобы не открывать
+                # браузер впустую на каждом часовом запуске для неизменившихся паков.
+                if action == "maybe_edit" and existing:
+                    meta_hash = payload_hash(
+                        {
+                            "embed": embed,
+                            "topicShares": pack.get("topicShares"),
+                            "genres": pack.get("genres"),
+                            "decades": pack.get("decades"),
+                            "origins": pack.get("origins"),
+                            "forms": pack.get("forms"),
+                            "otherKinds": pack.get("otherKinds"),
+                            "contentStat": pack.get("contentStat"),
+                        },
+                        None,
+                    )
+                    if existing.get("hash") == meta_hash:
+                        continue
+                    bars_png = _capture_bars_png(pack, facets, shotter)
+                    msg_id = existing.get("message_id")
+                    try:
+                        _send_or_edit(webhook, embed, bars_png, message_id=msg_id)
+                        edited_count += 1
+                        print(f"  🔄 #{pid} «{embed['title']}» — обновлено существующее сообщение")
+                    except requests.exceptions.HTTPError as err:
+                        if err.response is not None and err.response.status_code == 404:
+                            print(f"  ⚠️ Сообщение #{pid} удалено в Discord, пропускаю обновление")
+                        else:
+                            raise
+                    sent_map[pkey] = {
+                        "id": pid,
+                        "message_id": msg_id,
+                        "vk_ts": vk_ts,
+                        "file_ts": pack.get("fileTs"),
+                        "hash": meta_hash,
+                    }
+                    time.sleep(1.2)
+                else:
+                    meta_hash = payload_hash(
+                        {
+                            "embed": embed,
+                            "topicShares": pack.get("topicShares"),
+                            "genres": pack.get("genres"),
+                            "decades": pack.get("decades"),
+                            "origins": pack.get("origins"),
+                            "forms": pack.get("forms"),
+                            "otherKinds": pack.get("otherKinds"),
+                            "contentStat": pack.get("contentStat"),
+                        },
+                        None,
+                    )
+                    bars_png = _capture_bars_png(pack, facets, shotter)
+                    msg_id = _send_or_edit(webhook, embed, bars_png)
+                    sent_map[pkey] = {
+                        "id": pid,
+                        "message_id": msg_id,
+                        "vk_ts": vk_ts,
+                        "file_ts": pack.get("fileTs"),
+                        "hash": meta_hash,
+                    }
+                    sent_count += 1
+                    if vk_ts > new_max_ts:
+                        new_max_ts = vk_ts
+                    print(f"  ✅ #{pid} «{embed['title']}» отправлен в Discord")
+                    time.sleep(1.2)
+            except Exception as err:
+                print(f"  ❌ Ошибка для #{pid}: {err}", file=sys.stderr)
+                if action == "send":
+                    stopped_early = True
 
     if new_max_ts > last_vk_ts or sent_count > 0 or edited_count > 0:
         state["last_vk_ts"] = new_max_ts
