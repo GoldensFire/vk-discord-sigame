@@ -2,12 +2,20 @@ name: FirePacks → Discord
 
 on:
   schedule:
-    # Каждый час в :15 — сразу после ежечасного обхода FirePacks
-    - cron: "15 * * * *"
+    # Каждый час в :30
+    - cron: "30 * * * *"
   workflow_dispatch:
     inputs:
       pack_ids:
         description: "Отправить конкретные ID паков через запятую (например: 27716,27710,27676,27724)"
+        required: false
+        default: ""
+      backfill_days:
+        description: "Выгрузить все паки за последние N дней от старых к новым (например: 365)"
+        required: false
+        default: ""
+      delete_message_ids:
+        description: "Удалить сообщения вебхука по ID через запятую перед запуском"
         required: false
         default: ""
       use_test_webhook:
@@ -31,7 +39,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 180
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -48,7 +56,7 @@ jobs:
 
       - name: Cache Playwright browsers
         id: playwright-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-v1
@@ -65,11 +73,14 @@ jobs:
           DISCORD_WEBHOOK_FIREPACKS: ${{ secrets.DISCORD_WEBHOOK_FIREPACKS }}
           DISCORD_WEBHOOK_TEST: ${{ secrets.DISCORD_WEBHOOK_TEST }}
           FIREPACKS_PACK_IDS: ${{ inputs.pack_ids }}
+          FIREPACKS_BACKFILL_DAYS: ${{ inputs.backfill_days }}
+          FIREPACKS_DELETE_MESSAGES: ${{ inputs.delete_message_ids }}
           USE_TEST_WEBHOOK: ${{ inputs.use_test_webhook }}
           FIREPACKS_INIT_ONLY: ${{ inputs.init_only }}
         run: python firepacks.py
 
       - name: Commit and push firepacks_state.json
+        if: always()
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

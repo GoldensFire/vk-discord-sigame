@@ -13,12 +13,14 @@ from typing import Any
 class SiteScreenshotter:
     """Контекстный менеджер для снятия скриншотов `.card .shares` через headless Chromium."""
 
-    def __init__(self, timeout_ms: int = 15000) -> None:
+    def __init__(self, timeout_ms: int = 15000, recycle_every: int = 100) -> None:
         self.timeout_ms = timeout_ms
+        self.recycle_every = recycle_every
         self._pw: Any = None
         self._browser: Any = None
         self._context: Any = None
         self._unavailable = False
+        self._captures = 0
 
     def __enter__(self) -> "SiteScreenshotter":
         return self
@@ -50,8 +52,11 @@ class SiteScreenshotter:
 
     def capture_shares(self, pack_page_url: str) -> bytes | None:
         """Открывает страницу пака и возвращает PNG-скриншот блока `.card .shares`."""
+        if self.recycle_every > 0 and self._captures > 0 and self._captures % self.recycle_every == 0:
+            self.close()
         if not self._ensure_started():
             return None
+        self._captures += 1
 
         page = None
         try:

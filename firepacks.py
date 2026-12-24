@@ -74,12 +74,12 @@ def fetch_package_by_id(pack_id: int) -> dict[str, Any] | None:
     return data.get("package")
 
 
-def fetch_packages_page(page: int) -> list[dict[str, Any]]:
+def fetch_packages_page(page: int, page_size: int = PAGE_SIZE) -> list[dict[str, Any]]:
     params: dict[str, Any] = {
         "sort": "added",
         "dir": "desc",
         "page": page,
-        "pageSize": PAGE_SIZE,
+        "pageSize": page_size,
         "unrated": "1",
         "totalOnly": "1",
     }
@@ -206,6 +206,65 @@ def _send_or_edit(
     return str(resp.json()["id"])
 
 
+def _delete_webhook_messages(webhook: str, message_ids: list[str]) -> None:
+    """Удаляет указанные сообщения, отправленные этим вебхуком (404 пропускаем)."""
+    if not message_ids:
+        return
+    print(f"🧹 Удаляю {len(message_ids)} сообщений вебхука…")
+    deleted = 0
+    for mid in message_ids:
+        url = f"{webhook}/messages/{mid}"
+        for attempt in range(5):
+            resp = requests.delete(url, timeout=25)
+            if resp.status_code == 429:
+                try:
+                    retry_after = float(resp.json().get("retry_after", 1))
+                except (ValueError, TypeError):
+                    retry_after = float(resp.headers.get("Retry-After", 1) or 1)
+                time.sleep(min(max(retry_after, 1.0), 60.0))
+                continue
+            if resp.status_code in (200, 204):
+                deleted += 1
+            elif resp.status_code == 404:
+                pass
+            else:
+                print(f"  ⚠️ DELETE {mid}: {resp.status_code} {resp.text[:200]}", file=sys.stderr)
+            break
+        time.sleep(0.35)
+    print(f"🧹 Удалено сообщений: {deleted}/{len(message_ids)}.")
+
+
+def collect_since_candidates(since_ms: int) -> list[dict[str, Any]]:
+    """Собирает все подходящие паки с vkTs >= since_ms в хронологическом порядке (старые → новые)."""
+    collected: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    for page in range(1, 200):
+        packs = fetch_packages_page(page, page_size=100)
+        if not packs:
+            break
+
+        reached_old = False
+        for pack in packs:
+            vk_ts = int(pack.get("vkTs") or 0)
+            if vk_ts > 0 and vk_ts < since_ms:
+                reached_old = True
+                continue
+            if not is_eligible_pack(pack):
+                continue
+            pkey = str(pack.get("packKey") or pack["id"])
+            if pkey not in seen_keys:
+                seen_keys.add(pkey)
+                collected.append(pack)
+
+        if reached_old:
+            break
+
+    # Строго от самых старых к самым новым, чтобы последним пришёл самый свежий пак
+    collected.sort(key=lambda p: (int(p.get("vkTs") or 0), int(p["id"])))
+    return collected
+
+
 def collect_recent_candidates(last_vk_ts: int) -> list[dict[str, Any]]:
     """Листает ленту sort=added&dir=desc до отсечки last_vk_ts - LOOKBACK_HOURS."""
     cutoff_ms = max(0, last_vk_ts - LOOKBACK_HOURS * 3600 * 1000)
@@ -285,11 +344,22 @@ def _parse_pack_ids(raw: str) -> list[int]:
     return list(dict.fromkeys(result))
 
 
+def _parse_id_strings(raw: str) -> list[str]:
+    result: list[str] = []
+    for part in raw.replace(";", ",").replace(" ", ",").split(","):
+        part = part.strip()
+        if part.isdigit():
+            result.append(part)
+    return list(dict.fromkeys(result))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="FirePacks → Discord webhook bot")
     parser.add_argument("--pack-ids", default="", help="Отправить конкретные ID через запятую")
     parser.add_argument("--render-dir", default="", help="Сохранить JSON+PNG локально без отправки")
     parser.add_argument("--init-only", action="store_true", help="Только зафиксировать текущий last_vk_ts")
+    parser.add_argument("--backfill-days", type=int, default=0, help="Выгрузить все паки за последние N дней (от старых к новым)")
+    parser.add_argument("--delete-messages", default="", help="Удалить сообщения вебхука по ID через запятую")
     args = parser.parse_args()
 
     print(f"Загружаю справочники с {BASE_URL}/api/facets…")
@@ -297,6 +367,9 @@ def main() -> None:
 
     raw_pack_ids = args.pack_ids or os.environ.get("FIREPACKS_PACK_IDS", "").strip()
     manual_ids = _parse_pack_ids(raw_pack_ids)
+    raw_delete_ids = args.delete_messages or os.environ.get("FIREPACKS_DELETE_MESSAGES", "").strip()
+    delete_ids = _parse_id_strings(raw_delete_ids)
+    backfill_days = args.backfill_days or int((os.environ.get("FIREPACKS_BACKFILL_DAYS") or "0").strip() or "0")
 
     if args.render_dir:
         ids = manual_ids
@@ -324,9 +397,12 @@ def main() -> None:
     if not webhook:
         sys.exit("❌ Ошибка: переменная окружения DISCORD_WEBHOOK_FIREPACKS не задана.")
 
+    if delete_ids:
+        _delete_webhook_messages(webhook, delete_ids)
+
     state = load_state(STATE_FILE)
     if state is None:
-        if not manual_ids:
+        if not manual_ids and backfill_days <= 0:
             page1 = [p for p in fetch_packages_page(1) if is_eligible_pack(p)]
             if not page1:
                 print("На первой странице паков не найдено.")
@@ -339,6 +415,67 @@ def main() -> None:
 
     sent_map: dict[str, Any] = state.setdefault("sent", {})
     now_ms = int(time.time() * 1000)
+
+    # Массовая выгрузка паков за последние N дней (от самого старого к самому свежему)
+    if backfill_days > 0:
+        since_ms = now_ms - backfill_days * 86400 * 1000
+        packs = collect_since_candidates(since_ms)
+        pending = [p for p in packs if str(p.get("packKey") or p["id"]) not in sent_map]
+        print(f"📦 Backfill за {backfill_days} дн.: найдено {len(packs)}, к отправке {len(pending)} (от старых к новым)…")
+        if not pending:
+            return
+        sent_count = 0
+        failed_count = 0
+        new_max_ts = int(state.get("last_vk_ts") or 0)
+        with SiteScreenshotter() as shotter:
+            for idx, pack in enumerate(pending, start=1):
+                pid = pack["id"]
+                pkey = str(pack.get("packKey") or pid)
+                vk_ts = int(pack.get("vkTs") or 0)
+                try:
+                    bars_png = _capture_bars_png(pack, facets, shotter)
+                    message = build_message(pack, facets, base_url=BASE_URL, has_bars_image=bool(bars_png))
+                    title = pack_title(pack)
+                    meta_hash = payload_hash(
+                        {
+                            "message": message,
+                            "topicShares": pack.get("topicShares"),
+                            "genres": pack.get("genres"),
+                            "decades": pack.get("decades"),
+                            "origins": pack.get("origins"),
+                            "forms": pack.get("forms"),
+                            "otherKinds": pack.get("otherKinds"),
+                            "contentStat": pack.get("contentStat"),
+                        },
+                        None,
+                    )
+                    msg_id = _send_or_edit(webhook, message, bars_png)
+                    sent_map[pkey] = {
+                        "id": pid,
+                        "message_id": msg_id,
+                        "vk_ts": vk_ts,
+                        "file_ts": pack.get("fileTs"),
+                        "hash": meta_hash,
+                    }
+                    sent_count += 1
+                    if vk_ts > new_max_ts:
+                        new_max_ts = vk_ts
+                    if idx % 25 == 0 or idx == len(pending):
+                        state["last_vk_ts"] = new_max_ts
+                        state["min_vk_ts"] = max(int(state.get("min_vk_ts") or 0), new_max_ts)
+                        save_state(STATE_FILE, state)
+                        print(f"  ✅ [{idx}/{len(pending)}] #{pid} «{title}» (сохранено в state)")
+                    time.sleep(1.1)
+                except Exception as err:
+                    failed_count += 1
+                    print(f"  ❌ [{idx}/{len(pending)}] Ошибка для #{pid}: {err}", file=sys.stderr)
+                    time.sleep(2.0)
+
+        state["last_vk_ts"] = new_max_ts
+        state["min_vk_ts"] = max(int(state.get("min_vk_ts") or 0), new_max_ts)
+        save_state(STATE_FILE, state)
+        print(f"✅ Backfill завершён: отправлено {sent_count}, ошибок {failed_count}, last_vk_ts={new_max_ts}.")
+        return
 
     # Ручная отправка указанных ID (например, для теста в закрытом канале)
     if manual_ids:
