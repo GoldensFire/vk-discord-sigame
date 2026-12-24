@@ -420,14 +420,68 @@ def main() -> None:
     if backfill_days > 0:
         since_ms = now_ms - backfill_days * 86400 * 1000
         packs = collect_since_candidates(since_ms)
+
+        def _has_md_chars(p: dict[str, Any]) -> bool:
+            chars = ("*", "_", "~", "`", "|")
+            texts = [str(p.get("name") or ""), str(p.get("commentText") or "")]
+            for rnd in p.get("rounds") or []:
+                texts.append(str(rnd.get("name") or ""))
+                for th in rnd.get("themes") or []:
+                    texts.append(str(th.get("name") if isinstance(th, dict) else th))
+            joined = "\n".join(texts)
+            return any(c in joined for c in chars)
+
+        to_fix = [
+            p for p in packs
+            if str(p.get("packKey") or p["id"]) in sent_map and _has_md_chars(p)
+        ]
         pending = [p for p in packs if str(p.get("packKey") or p["id"]) not in sent_map]
-        print(f"📦 Backfill за {backfill_days} дн.: найдено {len(packs)}, к отправке {len(pending)} (от старых к новым)…")
-        if not pending:
+        print(
+            f"📦 Backfill за {backfill_days} дн.: найдено {len(packs)}, "
+            f"починить разметку у {len(to_fix)}, к отправке {len(pending)} (от старых к новым)…"
+        )
+        if not pending and not to_fix:
             return
         sent_count = 0
+        fixed_count = 0
         failed_count = 0
         new_max_ts = int(state.get("last_vk_ts") or 0)
         with SiteScreenshotter() as shotter:
+            for idx, pack in enumerate(to_fix, start=1):
+                pid = pack["id"]
+                pkey = str(pack.get("packKey") or pid)
+                existing = sent_map.get(pkey) or {}
+                msg_id = existing.get("message_id")
+                if not msg_id:
+                    continue
+                try:
+                    bars_png = _capture_bars_png(pack, facets, shotter)
+                    message = build_message(pack, facets, base_url=BASE_URL, has_bars_image=bool(bars_png))
+                    meta_hash = payload_hash(
+                        {
+                            "message": message,
+                            "topicShares": pack.get("topicShares"),
+                            "genres": pack.get("genres"),
+                            "decades": pack.get("decades"),
+                            "origins": pack.get("origins"),
+                            "forms": pack.get("forms"),
+                            "otherKinds": pack.get("otherKinds"),
+                            "contentStat": pack.get("contentStat"),
+                        },
+                        None,
+                    )
+                    if existing.get("hash") == meta_hash:
+                        continue
+                    _send_or_edit(webhook, message, bars_png, message_id=msg_id)
+                    existing["hash"] = meta_hash
+                    fixed_count += 1
+                    time.sleep(1.1)
+                except Exception as err:
+                    print(f"  ⚠️ Не удалось поправить #{pid}: {err}", file=sys.stderr)
+            if fixed_count > 0:
+                save_state(STATE_FILE, state)
+                print(f"  🔧 Исправлена разметка в {fixed_count} уже отправленных сообщениях.")
+
             for idx, pack in enumerate(pending, start=1):
                 pid = pack["id"]
                 pkey = str(pack.get("packKey") or pid)

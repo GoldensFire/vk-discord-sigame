@@ -178,7 +178,7 @@ def _clean_comment(text: str | None) -> str:
         return ""
     # Убираем лишние пустые строки подряд и обрезаем простыни
     cleaned = re.sub(r"\n{3,}", "\n\n", text.strip())
-    return _truncate(cleaned, 450)
+    return _escape_md(_truncate(cleaned, 450))
 
 
 def _build_type_line(pack: dict[str, Any], facets: dict[str, Any]) -> str:
@@ -263,8 +263,16 @@ def _build_meta_block(pack: dict[str, Any], facets: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_MD_ESCAPE_RE = re.compile(r"([\\*_~`|])")
+
+
+def _escape_md(text: str) -> str:
+    """Экранирует спецсимволы Discord Markdown в авторском тексте (темах, раундах, описании)."""
+    return _MD_ESCAPE_RE.sub(r"\\\1", text)
+
+
 def _escape_link_text(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+    return _escape_md(text).replace("[", "\\[").replace("]", "\\]")
 
 
 def pack_title(pack: dict[str, Any]) -> str:
@@ -276,9 +284,9 @@ def _build_rounds_text(pack: dict[str, Any], limit: int = DISCORD_ROUNDS_LIMIT) 
     rounds = pack.get("rounds") or []
     lines: list[str] = []
     for rnd in rounds:
-        r_name = (rnd.get("name") or "").strip()
+        r_name = _escape_md((rnd.get("name") or "").strip())
         themes = [
-            (t.get("name") if isinstance(t, dict) else str(t)).strip()
+            _escape_md((t.get("name") if isinstance(t, dict) else str(t)).strip())
             for t in (rnd.get("themes") or [])
         ]
         themes = [t for t in themes if t]
@@ -369,8 +377,6 @@ def build_message(
         body_blocks.append(f"**Темы**\n{rounds_text}")
     if meta_text:
         body_blocks.append(meta_text)
-    body_blocks.append(links_text)
-    body_text = "\n\n".join(body_blocks)
 
     container_children: list[dict[str, Any]] = []
     thumb = logo_url(pack, base_url)
@@ -386,7 +392,11 @@ def build_message(
     else:
         container_children.append({"type": 10, "content": header_text})
 
-    container_children.append({"type": 10, "content": body_text})
+    if body_blocks:
+        container_children.append({"type": 10, "content": "\n\n".join(body_blocks)})
+
+    # Ссылки отдельным TextDisplay, чтобы никакой текст выше не мог сломать их разметку
+    container_children.append({"type": 10, "content": links_text})
 
     if has_bars_image:
         container_children.append({
