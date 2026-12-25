@@ -1,6 +1,6 @@
 {
   "min_vk_ts": 1798066358000,
-  "last_vk_ts": 1798138938000,
+  "last_vk_ts": 1798164213000,
   "sent": {
     "3166": {
       "id": 3166,
@@ -6342,35 +6342,35 @@
       "message_id": "1585563426401419385",
       "vk_ts": 1797968071000,
       "file_ts": null,
-      "hash": "c893e69c2e7382ce"
+      "hash": "2e8a7294d26b1fa5"
     },
     "27716": {
       "id": 27716,
       "message_id": "1585563439034798091",
       "vk_ts": 1798019367000,
       "file_ts": null,
-      "hash": "3761a236bad58055"
+      "hash": "b3f538bd38fd2f6a"
     },
     "27725": {
       "id": 27725,
       "message_id": "1585563451567243356",
       "vk_ts": 1798064405000,
       "file_ts": null,
-      "hash": "a81d2eb300cd6bca"
+      "hash": "cf378e1a5e4e0f8a"
     },
     "27724": {
       "id": 27724,
       "message_id": "1585563464708133014",
       "vk_ts": 1798066358000,
       "file_ts": null,
-      "hash": "871e9c5917aeac32"
+      "hash": "3fb0ce19a903a5b5"
     },
     "27726": {
       "id": 27726,
       "message_id": "1585673321012535419",
       "vk_ts": 1798092012000,
       "file_ts": null,
-      "hash": "2a2ee445b1c2ec1f"
+      "hash": "6b2f32e6a2e52c0c"
     },
     "27727": {
       "id": 27727,
@@ -6384,7 +6384,14 @@
       "message_id": "1585760612909322340",
       "vk_ts": 1798138938000,
       "file_ts": null,
-      "hash": "3e1eebed4dffd48c"
+      "hash": "4daa90b8a9ce2a15"
+    },
+    "27737": {
+      "id": 27737,
+      "message_id": "1585949952377626744",
+      "vk_ts": 1798164213000,
+      "file_ts": null,
+      "hash": "057cfc7b6afeba3b"
     }
   }
 }
